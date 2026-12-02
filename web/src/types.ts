@@ -36,7 +36,7 @@ export interface RunStatus {
 	models: { planner: string | null; workers: string[] };
 	/** Why the run is paused (null when it is not): `failure` when the model API failed and opencode-security paused it. */
 	pause: { reason: string; failure: boolean; at: string } | null;
-	/** Calls waiting for the user's answer in pi (ask a question, approve rules, log in). */
+	/** Calls waiting for the user's answer in opencode (ask a question, approve rules, log in). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }
 

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type Db, openDb } from "../src/core/db.ts";
 import { getAssignment, renderOverviewText, renderWakeChanges } from "../src/core/overview.ts";
 import { renderReport } from "../src/core/report.ts";
-import { SCHEMA_SQL } from "../src/core/schema.ts";
+import { SCHEMA_SQL, SCHEMA_VERSION } from "../src/core/schema.ts";
 import {
 	addIntents,
 	claimNextQueued,
@@ -325,7 +325,7 @@ test("a database from before these relations is upgraded in place", () => {
 		db.exec("INSERT INTO edges VALUES (1,1,2,'contradicts')");
 		assert.deepEqual((db.prepare("SELECT rel FROM edges ORDER BY rel").all() as Array<{ rel: string }>).map((r) => r.rel), ["contradicts", "derived_from"]);
 		assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_edges_dst'").get());
-		assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "10");
+		assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, String(SCHEMA_VERSION));
 		db.close();
 	} finally {
 		t.cleanup();

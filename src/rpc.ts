@@ -40,4 +40,6 @@ export interface RpcState {
 	overview: string;
 	/** The web UI this opencode process serves for the directory. */
 	web: { port: number } | null;
+	/** The key that opens the control panel (panelShortcut of the settings); "none" for no key. */
+	panelShortcut?: string;
 }

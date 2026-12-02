@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -16,6 +16,22 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, rel);
 `;
 
+/** v11: the planner's notes are kind 'note' (they were 'decision' up to v10), and each entry names the planner round it was made in. */
+export const NOTES_SQL = `
+-- What must outlive a planner round: the user's directions (hint) and the planner's own notes (note).
+CREATE TABLE IF NOT EXISTS run_notes (
+  id         INTEGER PRIMARY KEY,
+  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('hint','note')),
+  author     TEXT NOT NULL,               -- user | planner
+  text       TEXT NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')),
+  created_at TEXT NOT NULL,
+  round      INTEGER                      -- the planner round it was made in (a hint: the latest round then); NULL before v11
+);
+CREATE INDEX IF NOT EXISTS idx_notes_run ON run_notes(run_id, state);
+`;
+
 export const SCHEMA_SQL = `
 -- ── run and plan ───────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS runs (
@@ -23,10 +39,10 @@ CREATE TABLE IF NOT EXISTS runs (
   request              TEXT NOT NULL,
   status               TEXT NOT NULL CHECK (status IN
                          ('scoping','active','needs_attention','completed','aborted')),
-  pi_session_id        TEXT,
+  front_session_id     TEXT,                -- the opencode session the user talks to (pi_session_id before v11)
   created_at           TEXT NOT NULL,
   scope_confirmed_at   TEXT,
-  pending_confirmation TEXT,            -- JSON written by the extension from ask_user_question
+  pending_confirmation TEXT,            -- JSON written by the plugin from security_ask_user
   ended_at             TEXT,
   end_reason           TEXT,
   report_path          TEXT,
@@ -266,17 +282,7 @@ CREATE TABLE IF NOT EXISTS planner_rounds (
   UNIQUE (run_id, round)
 );
 
--- What must outlive a planner round: the user's directions (hint) and the planner's decisions (decision).
-CREATE TABLE IF NOT EXISTS run_notes (
-  id         INTEGER PRIMARY KEY,
-  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  kind       TEXT NOT NULL CHECK (kind IN ('hint','decision')),
-  author     TEXT NOT NULL,               -- user | planner
-  text       TEXT NOT NULL,
-  state      TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')),
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_notes_run ON run_notes(run_id, state);
+${NOTES_SQL}
 
 -- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for.
 -- body is what was shown; digest is its hash; via says where the answer came from.

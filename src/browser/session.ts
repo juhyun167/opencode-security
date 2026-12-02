@@ -1,5 +1,5 @@
 // One headless browser for one worker (docs/DESIGN.md §26.3): the playwright-cli daemon runs inside the
-// sandbox as a long-lived process that the worker extension owns, and each browser command is a
+// sandbox as a long-lived process that the worker's sandbox host owns, and each browser command is a
 // playwright-cli client run in its own sandbox wrap. Commands are serialized.
 //
 // The daemon stops when the worker ends, after an idle period, and before the sandbox proxy restarts
@@ -74,7 +74,7 @@ export class BrowserSession {
 		const parent = opts.sandbox?.browserRoot() ?? realpathSync(existsSync("/tmp") ? "/tmp" : process.env.TMPDIR ?? "/tmp");
 		// A directory of its own: two sessions must never share sockets or session files.
 		const own = join(parent, opts.name);
-		this.runtimeDir = !opts.sandbox?.browserRoot() ? mkdtempSync(join(parent, "pisec-b-")) : existsSync(own) ? mkdtempSync(`${own}-`) : own;
+		this.runtimeDir = !opts.sandbox?.browserRoot() ? mkdtempSync(join(parent, "ocsec-b-")) : existsSync(own) ? mkdtempSync(`${own}-`) : own;
 		for (const d of ["s", "d", "r", "t"]) mkdirSync(join(this.runtimeDir, d), { recursive: true, mode: 0o700 });
 		mkdirSync(opts.outputDir, { recursive: true });
 		this.unhook = opts.sandbox?.onBeforeRestart((wrap) => this.suspendWith(wrap, "the sandbox proxy restarted because the policy switched HTTP inspection on or off"));
@@ -186,7 +186,7 @@ export class BrowserSession {
 			...(this.opts.inspect() ? { spki: this.opts.sandbox?.tlsCaSpki() } : {}),
 			idleTimeoutMs: this.opts.idleTimeoutMs + 120_000,
 		};
-		const command = `${this.env({ PISEC_BROWSER: JSON.stringify(options) })}exec ${shq(this.node())} --no-warnings ${shq(LAUNCHER)} ${shq(this.runtimeDir)} ${shq(this.opts.name)} ${shq(this.core.daemon)} ${shq(this.opts.outputDir)}`;
+		const command = `${this.env({ OCSEC_BROWSER: JSON.stringify(options) })}exec ${shq(this.node())} --no-warnings ${shq(LAUNCHER)} ${shq(this.runtimeDir)} ${shq(this.opts.name)} ${shq(this.core.daemon)} ${shq(this.opts.outputDir)}`;
 		const watch = this.opts.sandbox?.watch(commandId);
 		const wrapped = await wrap(command, this.fs(), commandId);
 		const child = spawn("/bin/bash", ["-c", wrapped], { detached: true, stdio: ["ignore", "pipe", "pipe"], cwd: this.opts.outputDir });

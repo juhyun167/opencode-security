@@ -1,4 +1,4 @@
-// Role-scoped tool definitions for the opencode-security MCP server. Descriptions: docs/PROMPTS.md §4.
+// Role-scoped definitions of the record tools, served to the sessions by src/tools/registry.ts.
 import { FINDING_TYPE_HELP, FINDING_TYPES } from "../report/types.ts";
 import { join } from "node:path";
 import { z } from "zod";
@@ -678,7 +678,7 @@ export function schemaFieldNames(shape: z.ZodRawShape): string[] {
 
 export const MAX_RESULT_CHARS = 40_000;
 
-/** Run a tool and convert the outcome into MCP text content. */
+/** Run a tool and turn the outcome into the text the model receives. */
 export function invokeTool(def: ToolDef, ctx: ToolContext, args: unknown): { text: string; isError: boolean } {
 	try {
 		// What the model sent is repaired and checked before any tool sees it (docs/DESIGN.md §23).

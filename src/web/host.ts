@@ -1,6 +1,6 @@
-// The web UI's place in a pi session (docs/web-ui/ARCHITECTURE.md §3). One server per pi process,
-// kept across /reload, /new, /resume, and /fork (the extension instance is replaced, the process is
-// not), and stopped when pi quits.
+// The web UI's place in the opencode process (docs/web-ui/ARCHITECTURE.md §3). One server per process,
+// kept when the plugin is set up again (a reload replaces the plugin instance, not the process), and
+// stopped when opencode quits.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PACKAGE_ROOT } from "../mcp/launch.ts";
@@ -32,11 +32,15 @@ export function currentWebServer(cwd?: string): WebServer | undefined {
 	return s?.running && (cwd === undefined || s.cwd === cwd) ? s : undefined;
 }
 
-/** Start the server of this directory unless this process or another pi session already serves it. */
+/** Start the server of this directory unless this process or another one already serves it. */
 export async function startWeb(opts: { cwd: string; dbPath: string; port?: number; assetsDir?: string }): Promise<WebStart> {
 	const own = currentWebServer();
-	if (own && own.cwd === opts.cwd) return { kind: "running", server: own };
-	if (own) await own.stop("pi moved to another directory");
+	if (own && own.cwd === opts.cwd) {
+		// Its record may have been removed with .opencode-security/: without it other processes start a second server.
+		own.ensureRecord();
+		return { kind: "running", server: own };
+	}
+	if (own) await own.stop("this opencode process now serves the web UI of another directory");
 	const other = await servedElsewhere(opts.cwd);
 	if (other) return { kind: "elsewhere", pid: other.pid, port: other.port };
 	const assetsDir = opts.assetsDir ?? WEB_ASSETS;
@@ -59,21 +63,8 @@ export async function stopWeb(reason?: string): Promise<boolean> {
 	return true;
 }
 
-/**
- * session_shutdown: pi quitting ends the server; a replaced session keeps it for the next extension
- * instance, which stops it in session_start when the directory changed (keepFor).
- */
-export async function onSessionShutdown(reason: string | undefined): Promise<void> {
-	if (reason === undefined || reason === "quit") await stopWeb("pi has quit");
-}
-
-export async function keepFor(cwd: string): Promise<void> {
-	const s = slot().server;
-	if (s && s.cwd !== cwd) await stopWeb("pi moved to another directory");
-}
-
-// pi quits through process exit in some paths (signals); tell open pages before the process is gone.
+// opencode quits through process exit; tell open pages before the process is gone.
 process.once("exit", () => {
 	const s = slot().server;
-	if (s?.running) void s.stop("pi has quit");
+	if (s?.running) void s.stop("opencode has quit");
 });

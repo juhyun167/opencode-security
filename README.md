@@ -98,10 +98,10 @@ run을 시작하거나 재개하면 점검 기록을 보여 주는 읽기 전용
 - **다른 호스트에서 접속:** 웹 UI는 모든 네트워크 인터페이스에서 수신하며, 이 컴퓨터의 네트워크 주소로 된 링크도 함께 출력됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다. 통신은 암호화되지 않으므로 신뢰할 수 있는 네트워크에서만 사용해야 합니다.
 - **종료:** 웹 UI는 opencode 프로세스와 함께 끝납니다. `ocsec review`로 실행한 run이 끝난 뒤에 기록을 보려면 `ocsec web`을 실행합니다.
 
-TUI에서는 모든 기능을 `/security-review` 하나로 사용합니다.
+TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 
 - `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `status`, `report`, `web [reset | stop]`입니다.
-- 인자 없이 제어판을 열려면, `/security-review`를 입력할 때 나타나는 자동 완성 목록에서 "open the control panel" 항목을 선택합니다. 목록에는 같은 이름의 항목이 둘 표시됩니다: 하나는 제어판을 열고, 다른 하나는 인자를 입력하는 명령입니다. 명령 팔레트(`ctrl+p`)의 "Security review: control panel"로도 열 수 있습니다.
+- 제어판은 `ctrl+]`로 엽니다. 명령 팔레트(`ctrl+p`)의 "Security review: control panel" 항목으로도 열 수 있습니다. 키는 설정의 `panelShortcut`으로 바꿀 수 있고, 프롬프트 아래 상태 줄에 함께 표시됩니다.
 - 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 링크, 일시 정지·재개·중지를 다룹니다.
 - 범위 확인과 규칙 승인은 대화상자로 표시되며, 표시된 키(`1`, `2`, `y`, `n` 등)로 답합니다. `esc`로 닫은 요청은 제어판에서 다시 열 수 있습니다.
 - 프롬프트 아래에 run의 상태가 한 줄로 표시됩니다.
@@ -124,6 +124,8 @@ TUI에서는 모든 기능을 `/security-review` 하나로 사용합니다.
 | `.opencode-security/security.db` | 모든 run의 기록입니다. 이후의 run이 이전 run의 사실과 finding을 다시 활용합니다. |
 | `.opencode-security/plugin.log` | 플러그인이 남기는 진단 로그입니다. |
 
+`.opencode-security/`를 삭제하면 모든 기록이 지워집니다. 진행 중인 run이 있었다면 그 run도 함께 끝나며, planner와 worker는 중단되고 웹 UI는 빈 기록을 보여 줍니다. 그 뒤에 시작한 run은 새로 만들어진 기록에 저장됩니다.
+
 점검 기록과 보고서에는 토큰이나 계정 같은 값이 그대로 포함될 수 있으므로, 외부에 공유할 때 주의해 주십시오.
 
 ## 6. 설정
@@ -144,6 +146,7 @@ TUI에서는 모든 기능을 `/security-review` 하나로 사용합니다.
 | `pauseOnProviderError` | `true` | planner나 worker의 모델 API 요청이 실패하면 3회까지 재시도한 뒤 run을 일시 정지합니다. `false`이면 실패한 worker의 처리를 planner에게 맡깁니다. |
 | `ghidraServer` | 자동 탐색 | GhidraMCP 서버의 소켓 경로 또는 `http://` URL입니다. 생략하면 `$XDG_RUNTIME_DIR/ghidra-mcp/`의 소켓을 사용합니다. |
 | `ghidraCallTimeoutSeconds` | `300` | worker의 Ghidra 호출 하나의 제한 시간(초)입니다. |
+| `panelShortcut` | `"ctrl+]"` | TUI에서 제어판을 여는 키입니다. opencode의 키 표기를 따르며(예: `"ctrl+g"`, `"<leader>z"`), `"none"`이면 키 없이 명령 팔레트로만 엽니다. 터미널이나 tmux가 `ctrl+]`를 가로채면 다른 키를 지정합니다. |
 
 모델과 thinking 수준은 run을 시작하거나 재개할 때 opencode의 모델 목록과 대조합니다. 모델이 없거나 그 모델에 없는 thinking 수준을 지정했으면 run을 시작하지 않고, 사용할 수 있는 값을 알려 줍니다. 그 밖의 항목에 잘못된 값이 있으면 기본값으로 진행하면서 어떤 항목이 무시되었는지 알려 줍니다.
 

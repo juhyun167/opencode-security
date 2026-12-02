@@ -20,13 +20,13 @@ export async function browserSelfTest(sandbox: CommandSandbox | undefined, inspe
 	const reached: string[] = [];
 	const ok = createServer((_q, r) => {
 		r.setHeader("content-type", "text/html");
-		r.end("<title>pisec-browser-ok</title><p>ok</p>");
+		r.end("<title>ocsec-browser-ok</title><p>ok</p>");
 	});
 	const other = createServer((q, r) => {
 		reached.push(q.url ?? "");
 		r.end("should not be reached");
 	});
-	const out = mkdtempSync(join(tmpdir(), "pisec-browser-test-"));
+	const out = mkdtempSync(join(tmpdir(), "ocsec-browser-test-"));
 	let release: (() => void) | undefined;
 	let session: BrowserSession | undefined;
 	try {
@@ -42,7 +42,7 @@ export async function browserSelfTest(sandbox: CommandSandbox | undefined, inspe
 			...(node ? { node } : {}),
 		});
 		const first = await session.run(["goto", `http://127.0.0.1:${allowPort}/`]);
-		if (!first.includes("pisec-browser-ok")) return `browser self-test: an allowed page did not load (${first.replace(/\s+/g, " ").slice(0, 300)})`;
+		if (!first.includes("ocsec-browser-ok")) return `browser self-test: an allowed page did not load (${first.replace(/\s+/g, " ").slice(0, 300)})`;
 		if (sandbox) {
 			await session.run(["goto", `http://127.0.0.1:${denyPort}/`]);
 			if (reached.length) return "browser self-test: a refused page reached its server";

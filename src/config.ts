@@ -76,6 +76,8 @@ export interface SecurityConfig {
 	 * "commands" tool calls only, "off" nothing.
 	 */
 	activityLog: ActivityLevel;
+	/** The key that opens the control panel in the opencode terminal UI, in opencode's key notation; "none" for no key (the command palette still has it). */
+	panelShortcut: string;
 }
 
 export const DEFAULT_CONFIG: SecurityConfig = {
@@ -93,6 +95,7 @@ export const DEFAULT_CONFIG: SecurityConfig = {
 	browserCommandTimeoutSeconds: 60,
 	browserIdleTimeoutSeconds: 600,
 	ghidraCallTimeoutSeconds: 300,
+	panelShortcut: "ctrl+]",
 };
 
 function readJson(path: string): Record<string, unknown> {
@@ -162,6 +165,8 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	else if (merged.sandbox !== undefined) warnings.push("opencode-security: sandbox must be true or false; using true");
 	if (typeof merged.pauseOnProviderError === "boolean") config.pauseOnProviderError = merged.pauseOnProviderError;
 	else if (merged.pauseOnProviderError !== undefined) warnings.push("opencode-security: pauseOnProviderError must be true or false; using true");
+	if (typeof merged.panelShortcut === "string" && /^[^\s,]+$/.test(merged.panelShortcut.trim())) config.panelShortcut = merged.panelShortcut.trim().toLowerCase();
+	else if (merged.panelShortcut !== undefined) warnings.push(`opencode-security: panelShortcut must be one key such as "ctrl+]" or "<leader>z", or "none"; using "${DEFAULT_CONFIG.panelShortcut}"`);
 	if (ACTIVITY_LEVELS.includes(merged.activityLog as ActivityLevel)) config.activityLog = merged.activityLog as ActivityLevel;
 	else if (merged.activityLog !== undefined) warnings.push('opencode-security: activityLog must be "full", "commands", or "off"; using "full"');
 	return { config, warnings };

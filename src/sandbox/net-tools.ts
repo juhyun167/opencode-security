@@ -6,13 +6,13 @@
 // rules are even checked. A directory put first in PATH holds:
 //   ssh, scp, sftp   the real programs with a ProxyCommand through the proxy and multiplexing off
 //                    (the user's ControlPath socket is not reachable in the sandbox)
-//   pisec-connect    relays stdin and stdout to HOST:PORT through the proxy (HTTP CONNECT)
+//   ocsec-connect    relays stdin and stdout to HOST:PORT through the proxy (HTTP CONNECT)
 // The proxy judges the CONNECT like any other connection: refusals are recorded and reported.
 import { execFileSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const CONNECT_COMMAND = "pisec-connect";
+export const CONNECT_COMMAND = "ocsec-connect";
 export const SSH_COMMANDS = ["ssh", "scp", "sftp"] as const;
 
 /** Relay script (node): CONNECT through the sandbox proxy named in the environment, then pipe. */

@@ -31,7 +31,20 @@ test("model and thinking settings are read, and bad values are named", () => {
 	assert.match(bad.warnings.join("\n"), /plannerModel must look like "provider\/model-id".*\n.*workerModel must look like.*\n.*plannerThinking must be the id of a model variant.*\n.*workerThinking must be/);
 
 	// Settings that were removed are ignored without stopping anything.
-	assert.deepEqual(load({ panelShortcut: "ctrl+x", reportThinking: "high" }).warnings, []);
+	assert.deepEqual(load({ reportThinking: "high" }).warnings, []);
+});
+
+test("the control panel's key: ctrl+] unless the settings name another key or none", () => {
+	assert.equal(load({}).config.panelShortcut, "ctrl+]");
+	for (const [given, used] of [["<leader>z", "<leader>z"], [" Ctrl+G ", "ctrl+g"], ["none", "none"]]) {
+		const r = load({ panelShortcut: given });
+		assert.deepEqual([r.config.panelShortcut, r.warnings], [used, []], given);
+	}
+	for (const bad of ["", "ctrl+x z", "ctrl+a,ctrl+b", 5]) {
+		const r = load({ panelShortcut: bad });
+		assert.equal(r.config.panelShortcut, "ctrl+]");
+		assert.match(r.warnings.join("\n"), /panelShortcut must be one key/, String(bad));
+	}
 });
 
 test("a role's model: configured or the front session's, with the thinking setting over the variant", () => {

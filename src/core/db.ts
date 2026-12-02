@@ -1,11 +1,11 @@
-// SQLite access shared by the MCP server (separate process) and the pi extension (in-process).
+// SQLite access shared by the opencode plugin, the sandbox hosts, the web UI, and ocsec.
 // node:sqlite is loaded through createRequire so its ExperimentalWarning can be filtered
-// without silencing other warnings (the pi TUI shares stderr with the terminal).
+// without silencing other warnings (ocsec and the sandbox hosts share stderr with the terminal).
 import { createRequire } from "node:module";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { EDGES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
+import { EDGES_SQL, NOTES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
 
 export type Db = DatabaseSyncType;
 
@@ -44,6 +44,82 @@ export function openDb(path: string, options: OpenOptions = {}): Db {
 	return db;
 }
 
+/** The identity of the file at a path (device and inode), or undefined when there is none. */
+function fileId(path: string): string | undefined {
+	try {
+		const st = statSync(path);
+		return `${st.dev}:${st.ino}`;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * A connection to the review database that follows the file at its path. A long-lived process must
+ * not keep a connection to a file the user removed: SQLite goes on reading and writing the unlinked
+ * file, and every other process opens a new one at the path, so the two see different records and
+ * what the first one writes is lost when it exits. Every use checks the file's identity (one stat)
+ * and, when the file is gone or another one has taken its place, closes the connection and tells
+ * onReplaced; a new connection is opened at the path.
+ */
+export class DbHandle {
+	private db: Db | undefined;
+	private id: string | undefined;
+	/** Counts the connections opened, so a reader can tell a new database from changes to the same one. */
+	generation = 0;
+
+	readonly path: string;
+	private readonly opts: OpenOptions & { prepare?: () => void; onReplaced?: () => void };
+
+	constructor(path: string, opts: OpenOptions & { prepare?: () => void; onReplaced?: () => void } = {}) {
+		this.path = path;
+		this.opts = opts;
+	}
+
+	/** The connection, opening (and for a writer, creating) the database when needed. A reader returns undefined while there is no file. */
+	get(): Db | undefined {
+		this.check();
+		if (this.db) return this.db;
+		if (this.opts.readOnly && !fileId(this.path)) return undefined;
+		this.opts.prepare?.();
+		const db = openDb(this.path, this.opts.readOnly ? { readOnly: true } : {});
+		this.db = db;
+		this.id = fileId(this.path);
+		this.generation++;
+		return db;
+	}
+
+	/** The connection if the database exists; never creates it. */
+	peek(): Db | undefined {
+		this.check();
+		if (this.db) return this.db;
+		return fileId(this.path) ? this.get() : undefined;
+	}
+
+	/** Whether a connection is open (after checking that its file is still the one at the path). */
+	get open(): boolean {
+		this.check();
+		return !!this.db;
+	}
+
+	close(): void {
+		const db = this.db;
+		this.db = undefined;
+		this.id = undefined;
+		try {
+			db?.close();
+		} catch {
+			// already closed
+		}
+	}
+
+	private check(): void {
+		if (!this.db || fileId(this.path) === this.id) return;
+		this.close();
+		this.opts.onReplaced?.();
+	}
+}
+
 function migrate(db: Db): void {
 	db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
 	const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
@@ -65,10 +141,25 @@ function migrate(db: Db): void {
 		const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name));
 		if (!runCols.has("paused_at")) db.exec("ALTER TABLE runs ADD COLUMN paused_at TEXT");
 		if (!runCols.has("paused_ms")) db.exec("ALTER TABLE runs ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0");
+		// v11: the front session's column had the name it had in pi-security.
+		if (runCols.has("pi_session_id")) db.exec("ALTER TABLE runs RENAME COLUMN pi_session_id TO front_session_id");
 		numberNodes(db);
 		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
 		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
 		if (!usageCols.has("model")) db.exec("ALTER TABLE run_usage ADD COLUMN model TEXT");
+		// v11: the planner's notes were kind 'decision'; they are 'note' now, and entries name their
+		// round (unknown for existing ones). The CHECK changes, so the table is rebuilt with the same
+		// ids; nothing refers to it.
+		const notes = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_notes'").get() as { sql: string } | undefined;
+		if (notes && notes.sql.includes("'decision'")) {
+			db.exec("DROP INDEX IF EXISTS idx_notes_run");
+			db.exec("ALTER TABLE run_notes RENAME TO run_notes_v10");
+			db.exec(NOTES_SQL);
+			db.exec(
+				"INSERT INTO run_notes(id, run_id, kind, author, text, state, created_at) SELECT id, run_id, CASE kind WHEN 'decision' THEN 'note' ELSE kind END, author, text, state, created_at FROM run_notes_v10",
+			);
+			db.exec("DROP TABLE run_notes_v10");
+		}
 		db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
 			String(SCHEMA_VERSION),
 		);

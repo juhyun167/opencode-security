@@ -1,8 +1,6 @@
 // Run management: model usage per run and deleting a run with everything it produced
 // (docs/DESIGN.md §19).
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
-import { type Db, nowIso, parseJson, transaction } from "./db.ts";
+import { type Db, nowIso, transaction } from "./db.ts";
 import { getRun, type RunRow, type RunStatus } from "./store.ts";
 
 // ── usage ─────────────────────────────────────────────────────────
@@ -29,58 +27,6 @@ function sum(a: Usage, b: Usage): Usage {
 	};
 }
 
-/** Usage of one assistant message as pi records it (pi-ai Usage); undefined when absent. */
-export function messageUsage(message: unknown): Usage | undefined {
-	const m = message as { role?: string; usage?: Record<string, any> } | undefined;
-	if (m?.role !== "assistant" || !m.usage || typeof m.usage !== "object") return undefined;
-	const u = m.usage;
-	const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-	return { input: n(u.input), output: n(u.output), cacheRead: n(u.cacheRead), cacheWrite: n(u.cacheWrite), cost: n(u.cost?.total), turns: 1 };
-}
-
-/** The model that wrote one assistant message, as "provider/model id"; undefined when the message does not say. */
-export function messageModel(message: unknown): string | undefined {
-	const m = message as { role?: string; provider?: unknown; model?: unknown } | undefined;
-	if (m?.role !== "assistant" || typeof m.model !== "string" || !m.model.trim()) return undefined;
-	return typeof m.provider === "string" && m.provider.trim() ? `${m.provider.trim()}/${m.model.trim()}` : m.model.trim();
-}
-
-/** The model of the last assistant message in a pi session file; undefined when there is none. */
-export function sessionModel(file: string): string | undefined {
-	let text: string;
-	try {
-		text = readFileSync(file, "utf8");
-	} catch {
-		return undefined;
-	}
-	const lines = text.split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
-		if (!lines[i]!.includes('"assistant"')) continue;
-		const entry = parseJson<{ type?: string; message?: unknown }>(lines[i]!, {});
-		const model = entry.type === "message" ? messageModel(entry.message) : undefined;
-		if (model) return model;
-	}
-	return undefined;
-}
-
-/** Sum of the assistant messages in a pi session file (JSONL); undefined when the file cannot be read. */
-export function sessionUsage(file: string): Usage | undefined {
-	let text: string;
-	try {
-		text = readFileSync(file, "utf8");
-	} catch {
-		return undefined;
-	}
-	let total = ZERO_USAGE;
-	for (const line of text.split("\n")) {
-		if (!line.includes('"usage"')) continue;
-		const entry = parseJson<{ type?: string; message?: unknown }>(line, {});
-		const u = entry.type === "message" ? messageUsage(entry.message) : undefined;
-		if (u) total = sum(total, u);
-	}
-	return total;
-}
-
 function write(db: Db, runId: number, source: string, intentId: number | null, u: Usage, add: boolean, model?: string): void {
 	if (!getRun(db, runId)) return; // deleted meanwhile
 	// The model is that of the latest reply; a write that does not know it keeps what is recorded.
@@ -105,66 +51,6 @@ export function addPlannerUsage(db: Db, runId: number, u: Usage, model?: string)
 	write(db, runId, "planner", null, u, true, model);
 }
 
-/**
- * Set a worker session's usage to its current total (a resumed session is read again in full). This is
- * the final record, read from the session file when the worker ends; it replaces the live count the
- * worker kept while it ran.
- */
-export function setWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage, model?: string): void {
-	transaction(db, () => {
-		// Without a model from the session file, the one the worker reported while it ran is kept.
-		const live = db.prepare("SELECT model FROM run_usage WHERE run_id = ? AND intent_id = ? AND source LIKE 'live:%' AND model IS NOT NULL ORDER BY updated_at DESC LIMIT 1").get(runId, intentId) as
-			| { model: string }
-			| undefined;
-		db.prepare("DELETE FROM run_usage WHERE run_id = ? AND intent_id = ? AND source LIKE 'live:%'").run(runId, intentId);
-		write(db, runId, `worker:${sessionFile}`, intentId, u, false, model ?? live?.model);
-	});
-}
-
-/**
- * A running worker's usage so far, written by the worker itself after each reply (docs/DESIGN.md §19.2).
- * Kept apart from the final record (source live:<session file>) so a different spelling of the same
- * path can never count one session twice; the final record removes it.
- */
-export function setLiveWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage, model?: string): void {
-	write(db, runId, `live:${sessionFile}`, intentId, u, false, model);
-}
-
-/**
- * A running worker's count, kept by the worker itself (docs/DESIGN.md §19.2): the session file's earlier
- * replies (a resumed session) are the starting point, and each reply adds to it and is written at once.
- */
-export class LiveWorkerUsage {
-	private file: string | undefined;
-	private total: Usage = ZERO_USAGE;
-	private readonly db: () => Db | undefined;
-	private readonly runId: number;
-	private readonly intentId: number;
-
-	constructor(db: () => Db | undefined, runId: number, intentId: number) {
-		this.db = db;
-		this.runId = runId;
-		this.intentId = intentId;
-	}
-
-	/** The session starts (or is reloaded): count from what its file already holds. */
-	start(sessionFile: string | undefined): void {
-		this.file = sessionFile;
-		this.total = (sessionFile && sessionUsage(sessionFile)) || ZERO_USAGE;
-	}
-
-	/** One message ended; an assistant reply adds its usage and the total is written. */
-	reply(message: unknown, sessionFile: string | undefined): void {
-		const u = messageUsage(message);
-		const db = this.db();
-		this.file ??= sessionFile;
-		if (!u || !db || !this.file) return;
-		this.total = sum(this.total, u);
-		setLiveWorkerUsage(db, this.runId, this.intentId, this.file, this.total, messageModel(message));
-	}
-}
-
-/** Usage per actor: the planner, and each worker (intent) with all its sessions. */
 export interface UsageShare {
 	actor: "planner" | "worker";
 	intent_id: number | null;
@@ -243,13 +129,6 @@ export function allRuns(db: Db): RunRow[] {
 
 // ── deletion ──────────────────────────────────────────────────────
 
-/** Where pi-subagents kept one worker run: ids and the paths recorded for it. */
-export interface WorkerTrace {
-	runIds: string[];
-	sessionFiles: string[];
-	asyncDirs: string[];
-}
-
 export interface DeletedRun {
 	id: number;
 	status: RunStatus;
@@ -259,11 +138,10 @@ export interface DeletedRun {
 	components: number;
 	/** Intents of other runs that started from this run's records (their link to it goes away). */
 	laterIntents: number;
-	workers: WorkerTrace;
 }
 
 /** What deleting a run would remove from the DB (for the confirmation prompt). */
-export function deletionPreview(db: Db, runId: number): Omit<DeletedRun, "workers"> | undefined {
+export function deletionPreview(db: Db, runId: number): DeletedRun | undefined {
 	const run = getRun(db, runId);
 	if (!run) return undefined;
 	const count = (kind: string) => (db.prepare("SELECT COUNT(*) c FROM nodes WHERE run_id = ? AND kind = ?").get(runId, kind) as { c: number }).c;
@@ -319,38 +197,15 @@ function removableComponents(db: Db, runId: number): number[] {
 	return used.filter((id) => !kept.has(id));
 }
 
-function workerTrace(db: Db, runId: number): WorkerTrace {
-	const trace: WorkerTrace = { runIds: [], sessionFiles: [], asyncDirs: [] };
-	const rows = db.prepare("SELECT body FROM nodes WHERE run_id = ? AND kind = 'intent'").all(runId) as Array<{ body: string }>;
-	const add = (list: string[], v: unknown) => {
-		if (typeof v === "string" && v && !list.includes(v)) list.push(v);
-	};
-	for (const { body } of rows) {
-		const b = parseJson<Record<string, any>>(body, {});
-		add(trace.runIds, b.subagent?.runId);
-		add(trace.asyncDirs, b.subagent?.asyncDir);
-		add(trace.sessionFiles, b.completion?.session_file);
-		for (const r of (Array.isArray(b.resumes) ? b.resumes : []) as Array<Record<string, any>>) {
-			add(trace.runIds, r.previous_run_id);
-			add(trace.sessionFiles, r.previous_completion?.session_file);
-		}
-	}
-	for (const r of db.prepare("SELECT source FROM run_usage WHERE run_id = ? AND (source LIKE 'worker:%' OR source LIKE 'live:%')").all(runId) as Array<{ source: string }>)
-		add(trace.sessionFiles, r.source.slice(r.source.indexOf(":") + 1));
-	return trace;
-}
-
 /**
  * Delete a run and everything recorded for it: nodes (and their search index entries), events, policies,
- * usage, components no other run uses, and component relations it introduced. Returns what was removed
- * and where its worker sessions are, so the caller can remove the files. The caller decides whether a
- * live run may be deleted.
+ * usage, components no other run uses, and component relations it introduced. Returns what was removed.
+ * The caller removes the run's files and sessions, and decides whether a live run may be deleted.
  */
 export function deleteRun(db: Db, runId: number): DeletedRun {
 	return transaction(db, () => {
 		const preview = deletionPreview(db, runId);
 		if (!preview) throw new Error(`run #${runId} does not exist`);
-		const workers = workerTrace(db, runId);
 		// Keep the highest ids in use so they are not given out again (store.ts nextId).
 		for (const table of ["runs", "nodes"] as const) {
 			const max = (db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM ${table}`).get() as { m: number }).m;
@@ -374,59 +229,6 @@ export function deleteRun(db: Db, runId: number): DeletedRun {
 		).run(runId, runId);
 		db.prepare("DELETE FROM runs WHERE id = ?").run(runId);
 		db.prepare("DELETE FROM meta WHERE key = ?").run(`run_language:${runId}`);
-		return { ...preview, components: removable.length, workers };
+		return { ...preview, components: removable.length };
 	});
-}
-
-const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,}$/;
-
-/**
- * Files and directories pi-subagents kept for the given worker runs. Only paths that follow its layout
- * are returned: <sessions>/<planner session>/<worker run id>/run-N/session.jsonl, the matching
- * subagent-artifacts/<worker run id>_* files, and <async root>/<worker run id>.
- */
-export function workerPaths(trace: WorkerTrace): string[] {
-	const ids = new Set(trace.runIds.filter((id) => RUN_ID.test(id)));
-	const out = new Set<string>();
-	const plannerDirs = new Set<string>();
-	const asyncRoots = new Set<string>();
-	for (const file of trace.sessionFiles) {
-		if (!isAbsolute(file)) continue;
-		const runDir = dirname(dirname(file));
-		if (basename(file) === "session.jsonl" && /^run-\d+$/.test(basename(dirname(file))) && ids.has(basename(runDir))) {
-			out.add(runDir);
-			plannerDirs.add(dirname(runDir));
-		} else if (file.endsWith(".jsonl")) out.add(file);
-	}
-	for (const dir of trace.asyncDirs) if (isAbsolute(dir) && ids.has(basename(dir))) asyncRoots.add(dirname(dir));
-	for (const id of ids) {
-		for (const d of plannerDirs) if (existsSync(join(d, id))) out.add(join(d, id));
-		for (const root of asyncRoots) if (existsSync(join(root, id))) out.add(join(root, id));
-	}
-	for (const d of plannerDirs) {
-		const artifacts = join(dirname(d), "subagent-artifacts");
-		let names: string[] = [];
-		try {
-			names = readdirSync(artifacts);
-		} catch {
-			continue;
-		}
-		for (const name of names) if ([...ids].some((id) => name.startsWith(`${id}_`))) out.add(join(artifacts, name));
-	}
-	return [...out];
-}
-
-/** Remove files and directories; missing ones count as removed. */
-export function removePaths(paths: string[]): { removed: number; failed: string[] } {
-	let removed = 0;
-	const failed: string[] = [];
-	for (const p of paths) {
-		try {
-			rmSync(p, { recursive: true, force: true });
-			removed++;
-		} catch (error) {
-			failed.push(`${p}: ${(error as Error).message}`);
-		}
-	}
-	return { removed, failed };
 }

@@ -1,4 +1,4 @@
-// Records opencode-security adds to pi-security's review record (schema v10, docs/DESIGN.md §4.3):
+// Records of the opencode sessions around the review record (schema v10, docs/DESIGN.md §4.3):
 // session bindings, planner rounds, notes, user requests, and the terminal wrapper's mailbox.
 import { createHash } from "node:crypto";
 import { type Db, nowIso, parseJson, transaction } from "./db.ts";
@@ -111,46 +111,88 @@ export function openRound(db: Db, runId: number): Round | undefined {
 
 // ── notes ───────────────────────────────────────────────────────
 
+/** A planner note is one or two sentences; a hint carries the user's words. Longer text is refused, not cut. */
+export const NOTE_MAX_CHARS = 500;
+export const HINT_MAX_CHARS = 2000;
+/** Every active note is read again in every round, so their number is limited: the planner merges or retires. */
+export const MAX_ACTIVE_NOTES = 12;
+
+/**
+ * What must outlive a planner round. A hint is a direction of the user: only the user gives and
+ * withdraws it. A note is a planning judgment of the planner: it is not evidence, and only the
+ * planner retires it.
+ */
 export interface Note {
 	id: number;
 	run_id: number;
-	kind: "hint" | "decision";
+	kind: "hint" | "note";
 	author: string;
 	text: string;
 	state: "active" | "retired";
 	created_at: string;
+	/** The planner round it was made in (for a hint: the latest round when it was given). */
+	round: number | null;
+}
+
+function latestRound(db: Db, runId: number): number | null {
+	return (db.prepare("SELECT MAX(round) n FROM planner_rounds WHERE run_id = ?").get(runId) as { n: number | null }).n;
 }
 
 export function addNote(db: Db, runId: number, kind: Note["kind"], author: string, text: string): number {
 	const t = String(text ?? "").trim();
 	if (!t) throw new ReviewError("text is required");
+	const max = kind === "note" ? NOTE_MAX_CHARS : HINT_MAX_CHARS;
+	if (t.length > max) throw new ReviewError(`the ${kind} has ${t.length} characters; at most ${max} are stored. ${kind === "note" ? "A note is one or two sentences: shorten it." : "Shorten it, or record it as several hints."}`);
 	return transaction(db, () => {
-		const r = db.prepare("INSERT INTO run_notes(run_id, kind, author, text, created_at) VALUES (?,?,?,?,?)").run(runId, kind, author, truncate(t, 2000), nowIso());
+		if (kind === "note") {
+			const active = (db.prepare("SELECT COUNT(*) c FROM run_notes WHERE run_id = ? AND kind = 'note' AND state = 'active'").get(runId) as { c: number }).c;
+			if (active >= MAX_ACTIVE_NOTES)
+				throw new ReviewError(`${active} notes are active, which is the limit. In the same call, retire notes that no longer apply or that this note replaces (retire_note_ids): merge related notes into one.`);
+		}
+		const r = db.prepare("INSERT INTO run_notes(run_id, kind, author, text, created_at, round) VALUES (?,?,?,?,?,?)").run(runId, kind, author, t, nowIso(), latestRound(db, runId));
 		addEvent(db, runId, kind === "hint" ? "hint_added" : "note_added", author, `${kind} #${r.lastInsertRowid}: ${t}`);
 		return Number(r.lastInsertRowid);
 	});
 }
 
-export function retireNote(db: Db, runId: number, id: number, author: string): void {
-	const r = db.prepare("UPDATE run_notes SET state = 'retired' WHERE id = ? AND run_id = ? AND state = 'active'").run(id, runId);
-	if (!Number(r.changes)) throw new ReviewError(`note #${id} is not an active note of run #${runId}`);
-	addEvent(db, runId, "note_retired", author, `note #${id} retired`);
+/** Retire an active entry of the given kind. The kind is checked: the planner cannot retire the user's hints, nor the user the planner's notes. */
+export function retireNote(db: Db, runId: number, id: number, kind: Note["kind"], author: string, reason?: string): Note {
+	return transaction(db, () => {
+		const n = db.prepare("SELECT * FROM run_notes WHERE id = ? AND run_id = ?").get(id, runId) as unknown as Note | undefined;
+		if (n && n.kind !== kind)
+			throw new ReviewError(
+				kind === "note"
+					? `#${id} is a hint, a direction of the user: only the user withdraws it. If it is done or does not apply, say so in a note; it stays in force until the user withdraws it.`
+					: `#${id} is a note of the planner, not a direction of the user.`,
+			);
+		if (!n || n.state !== "active") throw new ReviewError(`${kind} #${id} is not an active ${kind} of run #${runId}`);
+		db.prepare("UPDATE run_notes SET state = 'retired' WHERE id = ?").run(id);
+		addEvent(db, runId, kind === "hint" ? "hint_retired" : "note_retired", author, `${kind} #${id} retired${reason ? `: ${reason}` : ""}`);
+		return n;
+	});
 }
 
 export function listNotes(db: Db, runId: number, opts: { all?: boolean } = {}): Note[] {
 	return db.prepare(`SELECT * FROM run_notes WHERE run_id = ? ${opts.all ? "" : "AND state = 'active'"} ORDER BY id`).all(runId) as unknown as Note[];
 }
 
-/** Lines for the planner's round input: what the user directed and what earlier rounds decided. */
+/** Lines for the planner's round input: what the user directed and what earlier rounds noted. */
 export function renderNotes(db: Db, runId: number): string {
 	const notes = listNotes(db, runId);
 	if (!notes.length) return "";
-	const line = (n: Note) => `- note #${n.id} (${n.author}, ${n.created_at.slice(0, 16).replace("T", " ")}): ${n.text}`;
 	const hints = notes.filter((n) => n.kind === "hint");
-	const decisions = notes.filter((n) => n.kind === "decision");
+	const own = notes.filter((n) => n.kind === "note");
+	const now = latestRound(db, runId);
 	return [
-		...(hints.length ? ["User directions (follow them; they outrank your own plan):", ...hints.map(line)] : []),
-		...(decisions.length ? ["Decisions of earlier rounds (do not reopen them without new evidence):", ...decisions.map(line)] : []),
+		...(hints.length
+			? ["User directions (follow them; they outrank your own plan; only the user withdraws them):", ...hints.map((n) => `- hint #${n.id} (${n.created_at.slice(0, 16).replace("T", " ")}): ${n.text}`)]
+			: []),
+		...(own.length
+			? [
+					`Notes of earlier rounds${now ? ` (this is round ${now})` : ""}, ${own.length} of ${MAX_ACTIVE_NOTES} in use. They are planning judgments, not evidence: where the records (facts, findings) disagree with a note, follow the records and retire the note.`,
+					...own.map((n) => `- note #${n.id} (${n.round ? `round ${n.round}` : "an earlier round"}): ${n.text}`),
+				]
+			: []),
 	].join("\n");
 }
 

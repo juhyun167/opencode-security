@@ -63,7 +63,7 @@ function Models({ status }: { status: RunStatus | undefined }) {
 
 function ConnectionIndicator() {
 	const state = useStore(connection);
-	const label = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", disconnected: "Disconnected", ended: "pi has quit" }[state];
+	const label = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", disconnected: "Disconnected", ended: "opencode has quit" }[state];
 	return (
 		<span class={`conn conn--${state === "ended" ? "disconnected" : state}`} role="status" aria-live="polite">
 			<span class="conn__dot" aria-hidden="true" />
@@ -75,7 +75,7 @@ function ConnectionIndicator() {
 /** Lost connection notices (DESIGN.md §7). */
 /** Why the web UI stopped, without repeating "stopped" (the reason may be only that word). */
 function stopWords(reason: string | undefined): string {
-	if (!reason || /quit/.test(reason)) return "pi is no longer running in this directory.";
+	if (!reason || /quit/.test(reason)) return "opencode is no longer running in this directory.";
 	const why = reason.replace(/^(opencode-security )?stopped( the web UI)?\s*/i, "").trim();
 	return why ? `The web UI was stopped ${/^(with|by)\b/.test(why) ? why : `(${why})`}.` : "The web UI was stopped.";
 }
@@ -101,12 +101,12 @@ function ConnectionNotice() {
 					</button>
 				}
 			>
-				{state === "ended" ? stopWords(reason) : "pi is no longer running in this directory."} Records are from {since ? clock(since) : "then"}; start pi here
-				and run <code>/security-review web</code>.
+				{state === "ended" ? stopWords(reason) : "opencode is no longer running in this directory."} Records are from {since ? clock(since) : "then"}; run{" "}
+				<code>ocsec web</code> in this directory, or <code>/security-review web</code> in opencode.
 			</Callout>
 		);
 	if (state === "reconnecting" && long)
-		return <Callout tone="warning">Connection to pi was lost{since ? ` at ${clock(since)}` : ""}. This is the data from then; the page keeps trying to reconnect.</Callout>;
+		return <Callout tone="warning">Connection to opencode was lost{since ? ` at ${clock(since)}` : ""}. This is the data from then; the page keeps trying to reconnect.</Callout>;
 	return null;
 }
 
@@ -118,7 +118,7 @@ const WAIT_WORDS: Record<string, string> = {
 	request_user_login: "needs you to log in",
 };
 
-/** Who waits and for what kind of answer. What is asked (the question, the rules, the login) is read in pi, where it is answered. */
+/** Who waits and for what kind of answer. What is asked (the question, the rules, the login) is read in opencode, where it is answered. */
 function waitText(w: Waiting): string {
 	const who = w.actor === "worker" && w.intent_id ? `Worker #${w.intent_id}` : "The planner";
 	return `${who} ${WAIT_WORDS[w.tool] ?? "is waiting for you"}.`;
@@ -138,7 +138,7 @@ function useWaitingAlerts(waiting: Waiting[]): void {
 		if (seen.current && canNotify() && Notification.permission === "granted")
 			for (const w of waiting)
 				if (!seen.current.has(w.id)) {
-					const n = new Notification("opencode-security is waiting for you", { body: `${waitText(w)} Answer in pi to continue the run.`, tag: `pisec-wait-${w.id}` });
+					const n = new Notification("opencode-security is waiting for you", { body: `${waitText(w)} Answer in opencode to continue the run.`, tag: `ocsec-wait-${w.id}` });
 					n.onclick = () => {
 						window.focus();
 						n.close();
@@ -161,7 +161,7 @@ function WaitingNotice({ waiting, now }: { waiting: Waiting[]; now: number }) {
 		) : undefined;
 	return (
 		<Callout tone="warning" action={ask}>
-			<strong class="callout__lead">{waitText(w)}</strong>The run continues after you answer in pi
+			<strong class="callout__lead">{waitText(w)}</strong>The run continues after you answer in opencode
 			{waiting.length > 1 ? `; ${waiting.length - 1} more ${waiting.length === 2 ? "call is" : "calls are"} waiting` : ""}. Waiting for {duration(w.at, null, now)}.
 		</Callout>
 	);
@@ -182,7 +182,7 @@ function FailureNotice({ status }: { status: RunStatus | undefined }) {
 		<Callout tone="error">
 			<strong class="callout__lead">The run is paused: {what}.</strong>
 			{said && <span class="callout__said">{said}</span>}
-			Enter <code>/security-review resume</code> in pi to continue when the cause is gone. Paused at {clock(new Date(pause.at))}.
+			Enter <code>/security-review resume</code> in opencode (or run <code>ocsec resume</code>) to continue when the cause is gone. Paused at {clock(new Date(pause.at))}.
 		</Callout>
 	);
 }
@@ -194,7 +194,7 @@ function FailureNotice({ status }: { status: RunStatus | undefined }) {
 function Notices({ status, now }: { status: RunStatus | undefined; now: number }) {
 	const conn = useStore(connection);
 	const strip = useRef<HTMLDivElement>(null);
-	// After pi quit, an open call is no longer waiting for anyone.
+	// After opencode quit, an open call is no longer waiting for anyone.
 	const waiting = conn === "ended" || conn === "disconnected" ? [] : (status?.waiting ?? []);
 	useWaitingAlerts(waiting);
 	const wait = <WaitingNotice waiting={waiting} now={now} />;

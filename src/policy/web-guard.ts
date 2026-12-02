@@ -1,17 +1,14 @@
-// Web research tools of workers (docs/DESIGN.md §28.2): another extension's web_search and
-// fetch_content, loaded into workers. They run in the worker's pi process, outside the sandbox, so
-// the rules of engagement do not see their connections. They are for public information only:
-// a fetch of a review target, of a host the rules name, or of a private address is refused here,
-// as are the options that would hand the user's browser cookies or another proxy to the tool.
+// Web research tools of workers (docs/DESIGN.md §28.2): opencode's websearch and webfetch. They run
+// in the opencode process, outside the sandbox, so the rules of engagement do not see their
+// connections. They are for public information only: a fetch of a review target, of a host the
+// rules name, or of a private address is refused here.
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import type { Scope } from "../core/store.ts";
 import { canonicalHost, isLoopbackHost, type Policy, rulesNaming } from "./policy.ts";
 
-/** Tools of a web extension that workers get, by their default names (pi-web-access). */
-export const WEB_TOOLS = ["web_search", "fetch_content", "get_search_content"] as const;
 /** Web tools that fetch a URL the model names. */
-export const WEB_FETCH_TOOLS = ["fetch_content", "source_check"] as const;
+export const WEB_FETCH_TOOLS = ["webfetch"] as const;
 
 const PRIVATE = new BlockList();
 for (const [net, bits] of [
@@ -74,7 +71,7 @@ const defaultResolve = async (host: string): Promise<string[]> => {
 	}
 };
 
-const USE_INSTEAD = "Web tools are for public information. Reach review targets with bash (curl) or the browser, where the rules of engagement apply.";
+const USE_INSTEAD = "Web tools are for public information. Reach review targets with the shell (curl) or the browser, where the rules of engagement apply.";
 
 function urlsOf(input: Record<string, unknown>): string[] {
 	const list = [input.url, ...(Array.isArray(input.urls) ? input.urls : [])];
@@ -82,7 +79,7 @@ function urlsOf(input: Record<string, unknown>): string[] {
 }
 
 function hostOf(url: string): string | undefined {
-	// Local file paths (fetch_content reads local videos and PDFs) are not network fetches.
+	// Local file paths are not network fetches.
 	if (url.startsWith("/") || url.startsWith("./") || url.startsWith("~")) return undefined;
 	try {
 		const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^[a-z0-9.-]+:\d+/i.test(url) ? url : `https://${url}`);
@@ -96,9 +93,7 @@ function hostOf(url: string): string | undefined {
 /** Why a web tool call must not run, or undefined. */
 export async function webToolRefusal(toolName: string, rawInput: unknown, ctx: WebGuardContext): Promise<string | undefined> {
 	const input = (rawInput ?? {}) as Record<string, unknown>;
-	if (input.proxy !== undefined) return `opencode-security: do not set proxy on ${toolName}; web tools use their own connection.`;
 	if (!(WEB_FETCH_TOOLS as readonly string[]).includes(toolName)) return undefined;
-	if (input.auth !== undefined && input.auth !== false) return `opencode-security: auth is not available to review workers (it would send the user's browser cookies). ${USE_INSTEAD}`;
 	const targets = new Set(scopeHosts(ctx.scope));
 	const resolve = ctx.resolve ?? defaultResolve;
 	for (const url of urlsOf(input)) {

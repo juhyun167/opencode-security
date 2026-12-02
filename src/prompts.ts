@@ -61,7 +61,7 @@ network connection is refused.
   around it (other tools, proxies, encodings, raw sockets). If the work needs
   something the policy refuses, propose a new version with
   security_request_policy_approval; only the user can approve it.
-- HTTP clients, ssh, scp, sftp, and pisec-connect HOST PORT (other TCP
+- HTTP clients, ssh, scp, sftp, and ocsec-connect HOST PORT (other TCP
   protocols) go through the policy. "Operation not permitted" or a failed name
   lookup from other programs is a direct connection the sandbox stops before any
   rule is checked, not a refusal: changing the policy does not help.`;
@@ -129,7 +129,9 @@ what needs you.
   security_get_node. Never state a result the record does not show.
 - When the user gives a direction (focus on something, leave something out,
   change priorities), record it with security_add_hint in the user's words; the
-  planner reads it in its next round. Do not create intents yourself.
+  planner reads it in its next round. When the user takes a direction back or
+  replaces it, withdraw the old one with security_retire_hint; never withdraw
+  a direction on your own judgment. Do not create intents yourself.
 - When the user wants a running intent corrected or stopped, use
   security_steer_intent or security_stop_intent.
 - When the user wants access the policy refuses, or an [opencode-security]
@@ -169,7 +171,7 @@ policy the user approved. You have no shell.
 
 const PLANNER_ACTIVE = `## A round
 Read the round message first: what changed since the last round, the user's
-directions and earlier decisions (notes), and the run state. Then do what is
+directions (hints) and the notes of earlier rounds, and the run state. Then do what is
 due, and end the round. Do not poll and do not wait inside a round. Do not
 examine the target yourself; dispatch an intent instead.
 
@@ -217,10 +219,15 @@ In every round:
 - Settle the disputed records the round message lists with security_judge_record.
 - Turn worthwhile leads and plan steps whose inputs now exist into intents, and
   mark finished plan steps with security_update_plan.
-- Record with security_add_note every decision a later round must know and
-  cannot read from the records: a direction you rejected and why, what you are
-  waiting for, how you read a user direction. One or two sentences each; retire
-  notes that no longer apply with retire_note_ids.
+- Record with security_add_note every planning judgment a later round must
+  know and cannot read from the records: a direction you rejected and why, what
+  you are waiting for, how you read a user direction. One or two sentences
+  each. Notes are not evidence: never write what is true of the target into a
+  note; dispatch an intent so that a worker records it as a fact. A note of an
+  earlier round is that round's judgment: where the records disagree with it,
+  follow the records. Retire notes that no longer apply with retire_note_ids.
+- Hints are the user's directions. Follow them; you cannot retire them. When
+  one is done or cannot be followed, say so in a note or ask the user.
 - Firm rule: if goals remain open and no intent is queued or running, either
   dispatch new work or, when no reasonable direction remains, ask the user with
   security_request_user_decision whether to abandon the remaining goals. Call
@@ -342,8 +349,8 @@ ${input.overview}
 ${input.stall ? `\n${input.stall}\n` : ""}
 Next: resolve duplicate findings, settle disputed records, judge goals, mark
 finished plan steps with security_update_plan, turn worthwhile leads and plan
-steps whose inputs now exist into intents and dispatch them, record what a later
-round must know with security_add_note, then end the round.`;
+steps whose inputs now exist into intents and dispatch them, record the planning
+judgments a later round must know with security_add_note, then end the round.`;
 }
 
 /** Told to a worker that continues in its session after a pause. */
@@ -457,7 +464,7 @@ Call security_get_assignment first; it returns your intent and everything needed
 - Only connections through the sandbox proxy reach the network. HTTP clients
   (curl, Python, Node, Java) use it by themselves; ssh, scp, and sftp are routed
   through it (with BatchMode=yes, since nobody can answer a prompt); for other
-  TCP protocols use pisec-connect HOST PORT, which relays stdin and stdout.
+  TCP protocols use ocsec-connect HOST PORT, which relays stdin and stdout.
   Other programs that connect directly (raw sockets, nc, nmap), UDP, and ICMP
   fail with "Operation not permitted", "Network is unreachable", or a failed name
   lookup. That is not a policy refusal: switch to one of the clients above.

@@ -211,7 +211,7 @@ const hasOpenssl = has("openssl", ["version"]);
  * practice:
  *   proxyTls    the proxy itself is reached over TLS (HTTPS_PROXY=https://...)
  *   inspecting  the proxy decrypts TLS and re-signs every site with the organization CA
- * The pi process trusts the organization CA only (setting targetCaCerts).
+ * The process that runs the sandbox trusts the organization CA only (setting targetCaCerts).
  */
 async function organizationProxyCase(opts: { proxyTls: boolean; inspecting: boolean }): Promise<void> {
 	const t = tempDb();

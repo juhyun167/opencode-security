@@ -1,5 +1,5 @@
 // The run engine (docs/DESIGN.md §4.5, §4.6): planner rounds, the worker pump, pause and resume, and the
-// end of a run. It replaces pi-security's SecurityReviewController and knows nothing about opencode:
+// end of a run. It knows nothing about opencode itself:
 // sessions are started, messaged, and stopped through EngineHost, and everything else is the record.
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -74,7 +74,7 @@ import {
 	type RunRow,
 	type RunStatus,
 	setHoldMode,
-	setIntentSubagent,
+	setIntentSession,
 	setReportPath,
 	setRunPaused,
 	setRunResumed,
@@ -420,7 +420,7 @@ export class Engine {
 		const after = this.liveRun();
 		if (!after || this.finishing || isPaused(after)) return;
 		// Goals open and nothing in progress, asked, or about to be told: the round is run again with the
-		// rule spelled out, and after two such rounds the user is told (pi-security's stall rule).
+		// rule spelled out, and after two such rounds the user is told.
 		const open = countOpenGoals(db, after.id);
 		const counts = intentCounts(db, after.id);
 		if (after.status === "active" && open > 0 && counts.running + counts.queued === 0 && !pendingRequests(db, after.id).length && !this.triggers.pending) {
@@ -585,7 +585,7 @@ export class Engine {
 			const failure = await sidecar(sessionId);
 			if (failure) this.log(`sandbox host of ${nodeLabel(intent)}: ${failure}`);
 			if (getNodeRow(db, intent.id)?.body.hold) continueHeldIntent(db, intent.id, { runId: sessionId }, "restart");
-			else setIntentSubagent(db, intent.id, { runId: sessionId });
+			else setIntentSession(db, intent.id, { runId: sessionId });
 			this.armWorkerTimeout(intent.id, sessionId);
 			await this.host.prompt(sessionId, hold ? `${task}\n\n${RESTART_NOTE}` : task);
 			return true;
@@ -693,17 +693,17 @@ export class Engine {
 		const db = this.db;
 		const run = this.liveRun();
 		if (!run) throw new ReviewError("there is no live security review run");
-		const { node, subagentRunId } = requireResumable(db, run.id, intentId);
+		const { node, sessionId: previous } = requireResumable(db, run.id, intentId);
 		const name = nodeLabel(node);
 		if (intentCounts(db, run.id).running >= this.config.maxWorkers)
 			throw new ReviewError(`all ${this.config.maxWorkers} worker slots are busy; resume it in a later round, or stop an intent first`);
 		const text = `[opencode-security planner] Continue ${name} in this session. ${message}
 First record anything you already learned with security_record_facts, then continue until done_when, and finish with security_complete_intent.`;
 		try {
-			reopenBinding(db, subagentRunId);
-			if (!liveBinding(db, subagentRunId)) throw new Error("its session is not known");
+			reopenBinding(db, previous);
+			if (!liveBinding(db, previous)) throw new Error("its session is not known");
 			await this.host.startSidecar({
-				sessionId: subagentRunId,
+				sessionId: previous,
 				runId: run.id,
 				actor: "worker",
 				intentId,
@@ -712,9 +712,9 @@ First record anything you already learned with security_record_facts, then conti
 				artifactDir: this.artifactDir(node),
 				sandbox: getEnforcement(db, run.id)?.sandbox === "disabled" ? "disabled" : "enforced",
 			});
-			markIntentResumed(db, intentId, { runId: subagentRunId }, message);
-			this.armWorkerTimeout(intentId, subagentRunId);
-			await this.host.prompt(subagentRunId, text);
+			markIntentResumed(db, intentId, { runId: previous }, message);
+			this.armWorkerTimeout(intentId, previous);
+			await this.host.prompt(previous, text);
 		} catch (error) {
 			throw new ReviewError(`the worker session could not be resumed (${(error as Error).message}). Create a new intent with parent_ids ["${name}"] instead; it can read this intent's artifact directory.`);
 		}
@@ -1082,6 +1082,34 @@ First record anything you already learned with security_record_facts, then conti
 		if (run) this.leave(run.id);
 		if (this.ticker) clearInterval(this.ticker);
 		this.ticker = undefined;
+	}
+
+	/**
+	 * The review records were removed (the user deleted .opencode-security/, or another database took
+	 * its place): every run the engine worked on is gone with them. Forget it without touching the
+	 * database, which no longer holds it; the caller stops the sessions and sandbox hosts.
+	 */
+	recordsRemoved(): void {
+		if (this.roundTimer) clearTimeout(this.roundTimer);
+		this.roundTimer = undefined;
+		if (this.round?.timeout) clearTimeout(this.round.timeout);
+		this.round = undefined;
+		this.triggers.clear();
+		for (const t of this.workerTimers.values()) clearTimeout(t);
+		this.workerTimers.clear();
+		if (this.ticker) clearInterval(this.ticker);
+		this.ticker = undefined;
+		this.timedOut.clear();
+		this.refusalFlagged.clear();
+		this.lastBlockId = 0;
+		this.stallCount = 0;
+		this.stallNote = undefined;
+		this.starting = false;
+		this.finishing = false;
+		this.pausing = false;
+		this.resuming = false;
+		this.firstRound = false;
+		this.pumpChain = Promise.resolve([]);
 	}
 
 	/** For the status line: whether a planner round is in progress. */

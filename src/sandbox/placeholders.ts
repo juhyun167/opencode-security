@@ -52,7 +52,7 @@ function exists(path: string): boolean {
 export function registryDir(cwd: string, base = "/tmp"): string {
 	const root = existsSync(base) ? base : tmpdir();
 	const uid = process.getuid?.() ?? 0;
-	return join(root, `pisec-ph-${uid}-${createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 16)}`);
+	return join(root, `ocsec-ph-${uid}-${createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 16)}`);
 }
 
 let counter = 0;
@@ -196,5 +196,5 @@ function removeMade(dir: string): void {
 
 /** For tests: a fresh registry base directory. */
 export function testBase(): string {
-	return mkdtempSync(join(tmpdir(), "pisec-ph-test-"));
+	return mkdtempSync(join(tmpdir(), "ocsec-ph-test-"));
 }

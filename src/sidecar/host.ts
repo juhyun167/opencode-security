@@ -1,6 +1,6 @@
 // The sandbox host of one actor (the front session or one worker), a Node process started by the plugin
-// (docs/DESIGN.md §4.8). It is what pi-security's worker extension was for bash: one sandbox, whose proxy
-// asks this actor's PolicyEnforcer about every connection and records refusals for it.
+// (docs/DESIGN.md §4.8): one sandbox for the actor's shell commands, whose proxy asks this actor's
+// PolicyEnforcer about every connection and records refusals for it.
 //
 //   node src/sidecar/host.ts <binding.json>
 //

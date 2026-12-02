@@ -1,9 +1,9 @@
 // Notes appended to the output of sandboxed commands (refusals, upstream failures, direct connections).
-// The pi-free part of pi-security's sandbox/bash.ts; the command itself runs in the sidecar (src/sidecar/host.ts).
+// The command itself runs in the sandbox host (src/sidecar/host.ts).
 import type { CommandSandbox, SandboxFs } from "./runtime.ts";
 
 export type BashMode =
-	/** Run as pi normally does (no live run, or the user accepted running without the sandbox). */
+	/** Run as opencode normally does (no live run, or the user accepted running without the sandbox). */
 	| { kind: "direct" }
 	/** Run inside the sandbox with the given file configuration (record files protected). */
 	| { kind: "sandbox"; sandbox: CommandSandbox; fs: SandboxFs; upstream: boolean; /** The policy has HTTP rules: requests must be inspected. */ inspect?: boolean; onRefused?: (lines: string[], command: string) => void }
@@ -61,6 +61,6 @@ export function startNote(): string {
 }
 
 export function directNote(): string {
-	return `${POLICY_NOTE_PREFIX} If a connection failed here with "Operation not permitted", "Network is unreachable", or a name lookup error, the program tried to connect directly. In the sandbox only connections through its proxy reach the network, and a direct one fails before the rules of engagement are checked: this is neither a policy refusal nor the target's behavior. Use an HTTP client (curl, Python, Node, Java: they use the proxy by themselves), ssh, scp, or sftp (routed through the proxy here), or pisec-connect HOST PORT for other TCP protocols (stdin and stdout relay; -w SECONDS ends it after SECONDS without data). UDP and ICMP do not work.`;
+	return `${POLICY_NOTE_PREFIX} If a connection failed here with "Operation not permitted", "Network is unreachable", or a name lookup error, the program tried to connect directly. In the sandbox only connections through its proxy reach the network, and a direct one fails before the rules of engagement are checked: this is neither a policy refusal nor the target's behavior. Use an HTTP client (curl, Python, Node, Java: they use the proxy by themselves), ssh, scp, or sftp (routed through the proxy here), or ocsec-connect HOST PORT for other TCP protocols (stdin and stdout relay; -w SECONDS ends it after SECONDS without data). UDP and ICMP do not work.`;
 }
 

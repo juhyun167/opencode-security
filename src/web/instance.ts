@@ -1,5 +1,5 @@
-// One web UI per working directory (docs/web-ui/ARCHITECTURE.md §2): its port, the record of the pi
-// session that serves it (.opencode-security/web.json), and the check that keeps a second session of the
+// One web UI per working directory (docs/web-ui/ARCHITECTURE.md §2): its port, the record of the process
+// that serves it (.opencode-security/web.json), and the check that keeps a second process in the
 // same directory from starting another one. The record holds no secret. Access is by the directory's
 // key (.opencode-security/web-key, readable by the user only): it is part of the access link and the
 // page's token, and it stays the same until it is reset, so a link and a signed-in browser keep working.
@@ -87,7 +87,7 @@ export function webRecordPath(cwd: string): string {
 	return join(cwd, DATA_DIR, "web.json");
 }
 
-/** The port this directory asks for first: the same one every time pi starts here. */
+/** The port this directory asks for first: the same one every time a server starts here. */
 export function preferredPort(cwd: string): number {
 	let real = cwd;
 	try {

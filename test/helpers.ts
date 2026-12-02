@@ -7,7 +7,7 @@ import { addIntents, claimNextQueued, createRun, defineRun, queueIntents, setPen
 import { type PolicyRuleInput, validatePolicy } from "../src/policy/policy.ts";
 
 export function tempDir(): { dir: string; cleanup: () => void } {
-	const dir = mkdtempSync(join(tmpdir(), "pisec-test-"));
+	const dir = mkdtempSync(join(tmpdir(), "ocsec-test-"));
 	return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

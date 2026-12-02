@@ -3,7 +3,7 @@
 // Playwright configuration, then runs the daemon in the foreground so that the wrapping sandbox
 // process owns its lifetime.
 //   node launcher.cjs <runtime dir> <session> <daemon entry> <output dir>
-// Options come in PISEC_BROWSER (JSON): { spki, mobile, device, idleTimeoutMs, navigationTimeoutMs, headed, channel, chromiumSandbox, proxy }.
+// Options come in OCSEC_BROWSER (JSON): { spki, mobile, device, idleTimeoutMs, navigationTimeoutMs, headed, channel, chromiumSandbox, proxy }.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -16,7 +16,7 @@ if (!runtimeDir || !session || !daemon || !outputDir) {
 }
 let options = {};
 try {
-	options = JSON.parse(process.env.PISEC_BROWSER || "{}");
+	options = JSON.parse(process.env.OCSEC_BROWSER || "{}");
 } catch {
 	// defaults
 }

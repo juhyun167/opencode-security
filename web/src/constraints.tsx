@@ -441,12 +441,12 @@ function RefusalPane({ runId, id, onClose }: { runId: number; id: number; onClos
 						<h3 class="section__title">To allow it</h3>
 						{b.suggestion ? (
 							<div class="prose">
-								<p>If this destination is in scope, ask the planner in pi to propose it, or add the rule in the control panel (ctrl+], Constraints). Either way the new policy needs your approval before it applies.</p>
+								<p>If this destination is in scope, ask for it in the security review session in opencode (the planner then proposes it), or switch rules in the control panel (ctrl+], Rules of engagement). Either way the new policy needs your approval before it applies.</p>
 								<CodeBlock text={b.suggestion} />
 							</div>
 						) : b.decided_by ? (
 							<p class="prose">
-								Rule {b.decided_by.id} refuses this on purpose. It would have to be switched off in the control panel of pi (ctrl+], Constraints), which needs your approval.
+								Rule {b.decided_by.id} refuses this on purpose. It would have to be switched off in the control panel of opencode (ctrl+], Rules of engagement).
 							</p>
 						) : (
 							<p class="prose">This refusal is not about a destination. See the reason above.</p>
@@ -512,7 +512,7 @@ export function ConstraintsView({ runId, openId }: { runId: number; openId: numb
 					{c.policy.inspection && <NotesCard c={c} />}
 				</div>
 			) : (
-				<Callout tone="warning">The planner proposes the rules with the scope, and they apply once you approve them in pi. Until then every connection from bash is refused.</Callout>
+				<Callout tone="warning">The planner proposes the rules with the scope, and they apply once you approve them in opencode. Until then every connection from the shell is refused.</Callout>
 			)}
 			{open !== undefined && <RefusalPane runId={runId} id={open} onClose={close} />}
 		</div>

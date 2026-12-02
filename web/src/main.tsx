@@ -32,8 +32,7 @@ function NotBuilt({ name }: { name: string }) {
 		<>
 			<h1 class="statement">{name} comes next.</h1>
 			<EmptyState>
-				The Overview and Findings views are built first; the {name} view follows them. Until then, the control panel in pi shows it (
-				<code>/security-review runs</code>, then the {name} tab).
+				The Overview and Findings views are built first; the {name} view follows them. Until then, the control panel in opencode (ctrl+], Run state) shows the run.
 			</EmptyState>
 		</>
 	);
@@ -53,7 +52,7 @@ function App() {
 		if (ok) startStream();
 	}, [ok]);
 
-	// Number keys switch views, as in the control panel.
+	// Number keys switch views.
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -79,7 +78,7 @@ function App() {
 			<>
 				<h1 class="statement">No security review has run in this directory yet.</h1>
 				<EmptyState>
-					Start one in pi with <code>/security-review &lt;request&gt;</code>. Its records appear here as they are written.
+					Start one in opencode with <code>/security-review &lt;request&gt;</code>, or with <code>ocsec review &lt;request&gt;</code> in a terminal. Its records appear here as they are written.
 				</EmptyState>
 			</>
 		);

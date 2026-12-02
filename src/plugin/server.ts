@@ -13,7 +13,7 @@ import { collectReport } from "../report/collect.ts";
 import { type Complete, consolidate } from "../report/consolidate.ts";
 import { REPORT_MARKER, renderConsolidatedReport } from "../report/render.ts";
 import { ActivityRecorder, insertActivity } from "../core/activity.ts";
-import { type Db, openDb } from "../core/db.ts";
+import { type Db, DbHandle } from "../core/db.ts";
 import { answerRequest, cancelRequest, cancelSystemRequests, createRequest, requestsToShow, frontSession, ownSessions, getBinding, getRequest, liveBinding, clientAttached, heartbeat, pendingRequests, takeInbox, type UserRequest, wrapperAttached } from "../core/ext.ts";
 import { footerText } from "../core/footer.ts";
 import { controlDir, dataDir, dbPathOf, recordFiles, runDirOf } from "../core/paths.ts";
@@ -46,9 +46,11 @@ export const PLANNER_AGENT = "security-planner";
 export const WORKER_AGENT = "security-worker";
 const REPORT_AGENT = "security-report";
 const COMMAND = "security-review";
+/** The color of the security review agent in the terminal UI. */
+const AGENT_COLOR = "#e5484d";
 const NAMESPACE = "security";
 const HOST_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "sidecar", "host.ts");
-const USAGE = "Usage (in the terminal UI, /security-review chosen from the completion list without arguments opens the control panel): /security-review <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | status | report | web [reset | stop]";
+const USAGE = "Usage: /security-review <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | status | report | web [reset | stop]. In the terminal UI the control panel opens with its key (ctrl+] unless panelShortcut says otherwise) or from the command palette (ctrl+p): Security review: control panel.";
 const CONSOLIDATED_REPORT_FILE = "security-review.md";
 
 /** Built-in tools each role keeps; every other tool is taken from the session's requests. */
@@ -59,7 +61,7 @@ const BUILTIN: Record<"front" | "planner" | "worker", readonly string[]> = {
 };
 const WEB_TOOLS = ["websearch", "webfetch"];
 
-/** Names pi-security's activity record uses for opencode's tools (the web UI shows them). */
+/** Names the activity record (and so the web UI) uses for opencode's tools. */
 const ACTIVITY_NAME: Record<string, string> = { shell: "bash", glob: "find", [`${TOOL_PREFIX}ask_user`]: "ask_user_question", [`${TOOL_PREFIX}browser`]: "browser", ...Object.fromEntries(GHIDRA_TOOL_NAMES.map((n) => [`${TOOL_PREFIX}${n}`, n])) };
 const activityName = (tool: string) => ACTIVITY_NAME[tool] ?? tool;
 
@@ -89,16 +91,19 @@ export default Plugin.define({
 		const cwd = ctx.location.directory;
 		const node = findNode();
 		let config: SecurityConfig = loadConfigFor(cwd).config;
-		let db: Db | undefined;
-		const database = (): Db => {
-			if (db) return db;
-			mkdirSync(dataDir(cwd), { recursive: true });
-			const ignore = join(dataDir(cwd), ".gitignore");
-			if (!existsSync(ignore)) writeFileSync(ignore, "# opencode-security review records and artifacts\n*\n");
-			db = openDb(dbPathOf(cwd));
-			return db;
-		};
-		const maybeDb = (): Db | undefined => db ?? (existsSync(dbPathOf(cwd)) ? database() : undefined);
+		// The connection follows the file: when the user removes .opencode-security/ (or another
+		// database takes its place), recordsRemoved ends what this process was doing for the old one.
+		let recordsRemoved = () => {};
+		const records = new DbHandle(dbPathOf(cwd), {
+			prepare: () => {
+				mkdirSync(dataDir(cwd), { recursive: true });
+				const ignore = join(dataDir(cwd), ".gitignore");
+				if (!existsSync(ignore)) writeFileSync(ignore, "# opencode-security review records and artifacts\n*\n");
+			},
+			onReplaced: () => recordsRemoved(),
+		});
+		const database = (): Db => records.get()!;
+		const maybeDb = (): Db | undefined => records.peek();
 		const log = (message: string) => {
 			try {
 				mkdirSync(dataDir(cwd), { recursive: true });
@@ -222,6 +227,8 @@ export default Plugin.define({
 		// While a terminal wrapper is attached, the front session's turn stays open during the run, so
 		// `opencode run` lasts as long as the review (docs/DESIGN.md §4.7).
 		const holds = new Map<string, () => void>();
+		/** Planner and worker sessions the engine started or prompted: stopped when the records are removed. */
+		const engineSessions = new Set<string>();
 		const release = (sessionId: string) => {
 			const r = holds.get(sessionId);
 			holds.delete(sessionId);
@@ -238,9 +245,11 @@ export default Plugin.define({
 				// What opencode recorded for the session, so the model and thinking level in use can be checked afterwards.
 				const got = (session.model ?? model) as ModelRef;
 				log(`${role} session ${session.id}: ${got.providerID}/${got.id}${got.variant ? `#${got.variant}` : ""}`);
+				engineSessions.add(session.id as string);
 				return session.id as string;
 			},
 			prompt: async (sessionId, text) => {
+				engineSessions.add(sessionId);
 				await ctx.session.prompt({ sessionID: sessionId, text });
 			},
 			interrupt: async (sessionId) => {
@@ -278,6 +287,21 @@ export default Plugin.define({
 			log,
 		};
 		const engine = new Engine({ cwd, db: database, host, config: () => config });
+		recordsRemoved = () => {
+			log("the review records were removed (.opencode-security/ was deleted or replaced); the runs this process worked on have ended with them");
+			engine.recordsRemoved();
+			for (const sessionId of engineSessions) void ctx.session.interrupt({ sessionID: sessionId }).catch(() => {});
+			engineSessions.clear();
+			for (const sessionId of [...hosts.keys()]) stopHost(sessionId);
+			for (const r of recorders.values()) r.close();
+			recorders.clear();
+			for (const sessionId of [...holds.keys()]) {
+				void ctx.session
+					.synthetic({ sessionID: sessionId, text: "[opencode-security] The review records were removed (.opencode-security/ was deleted), so the security review run ended with them. Tell the user; a new run can be started with /security-review <request>.", description: "opencode-security" })
+					.catch(() => {});
+				release(sessionId);
+			}
+		};
 
 		// ── asking the user ───────────────────────────────────────────
 		const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -339,6 +363,9 @@ export default Plugin.define({
 				a.name = "Security review";
 				a.description = "Scopes an authorized security review with the user and answers about its progress; started with /security-review.";
 				a.mode = "primary";
+				// Without a color of its own, the terminal UI gives the agent one of the theme's colors by its place in
+				// the agent list (a pink one). A security review is shown in red. Only a hex value is accepted.
+				a.color = AGENT_COLOR;
 				a.system = frontPrompt(undefined, "scoping");
 				a.permissions.push(...allow([...BUILTIN.front, ...securityActions("front")]));
 			});
@@ -641,7 +668,7 @@ export default Plugin.define({
 		await ctx.command.transform((commands: any) => {
 			commands.add({
 				name: COMMAND,
-				description: "authorized security review: <request> starts one; without arguments opens the control panel [pause | resume | continue <message> | stop | delete <run> | status | report | web]",
+				description: "authorized security review: <request> starts one [pause | resume | continue <message> | stop | delete <run> | status | report | web]; the control panel has its own key (ctrl+])",
 				execute: async (invocation: any) => {
 					const text = String(invocation.prompt?.text ?? "").trim();
 					const message = await command(invocation.sessionID, text);
@@ -668,7 +695,7 @@ export default Plugin.define({
 			const d = maybeDb();
 			if (d && typeof input?.client === "string" && input.client) heartbeat(d, `tui:${input.client.slice(0, 60)}`, "tui", 0);
 			const run = d ? (getLiveRun(d) ?? latestEndedRun(d)) : undefined;
-			if (!d || !run) return { run: null, status: "", requests: [], policy: null, overview: "", web: webOf() };
+			if (!d || !run) return { run: null, status: "", requests: [], policy: null, overview: "", web: webOf(), panelShortcut: config.panelShortcut };
 			const live = isLive(run);
 			const pv = getPolicy(d, run.id);
 			const pending = requestsToShow(d, live ? run.id : undefined);
@@ -679,6 +706,7 @@ export default Plugin.define({
 				policy: pv ? { version: pv.version, rules: pv.policy.rules.map((r) => ({ id: r.id, text: ruleLine({ ...r, disabled: false }), disabled: !!r.disabled })), advisories: pv.policy.advisories.map((a) => ({ text: a, off: pv.policy.advisories_off.includes(a) })) } : null,
 				overview: input?.overview ? renderOverviewText(d, run.id) : "",
 				web: webOf(),
+				panelShortcut: config.panelShortcut,
 			};
 		};
 		await ctx.rpc
@@ -809,7 +837,7 @@ export default Plugin.define({
 			if (!binding) return undefined;
 			let r = recorders.get(sessionId);
 			if (!r) {
-				r = new ActivityRecorder({ db: () => db, runId: () => binding.run_id, actor: binding.role === "worker" ? "worker" : "planner", ...(binding.intent_id ? { intentId: binding.intent_id } : {}), level: () => config.activityLog });
+				r = new ActivityRecorder({ db: () => records.peek(), runId: () => binding.run_id, actor: binding.role === "worker" ? "worker" : "planner", ...(binding.intent_id ? { intentId: binding.intent_id } : {}), level: () => config.activityLog });
 				recorders.set(sessionId, r);
 			}
 			return r;
@@ -828,8 +856,8 @@ export default Plugin.define({
 			}
 			// Web tools run outside the sandbox: they are for public information, never for the targets.
 			if (event.tool === "webfetch") {
-				const reason = await webToolRefusal("fetch_content", { url: input.url }, { policy: getPolicy(d, binding.run_id)?.policy, scope: getScope(d, binding.run_id) });
-				if (reason) throw new Error(reason.replace("fetch_content", "webfetch"));
+				const reason = await webToolRefusal("webfetch", { url: input.url }, { policy: getPolicy(d, binding.run_id)?.policy, scope: getScope(d, binding.run_id) });
+				if (reason) throw new Error(reason);
 			}
 			// One long wait must not consume a worker's time.
 			if (event.tool === "shell" && binding.role === "worker") {
@@ -857,10 +885,10 @@ export default Plugin.define({
 			// Redirects of webfetch are checked here, one by one.
 			if (event.action === "webfetch") {
 				for (const url of (event.resources ?? []) as string[]) {
-					const reason = await webToolRefusal("fetch_content", { url }, { policy: getPolicy(d, binding.run_id)?.policy, scope: getScope(d, binding.run_id) });
+					const reason = await webToolRefusal("webfetch", { url }, { policy: getPolicy(d, binding.run_id)?.policy, scope: getScope(d, binding.run_id) });
 					if (reason) {
 						event.effect = "deny";
-						event.message = reason.replace("fetch_content", "webfetch");
+						event.message = reason;
 						return;
 					}
 				}
@@ -890,6 +918,7 @@ export default Plugin.define({
 					const sessionId = e?.data?.sessionID as string | undefined;
 					if (!sessionId || typeof e.type !== "string") continue;
 					if (e.type === "session.execution.failed" || e.type === "session.execution.interrupted") oneShots.get(sessionId)?.reject(new Error(String(e.data?.error?.message ?? e.type)));
+					const db = records.open ? maybeDb() : undefined;
 					if (!db) continue;
 					try {
 						if (e.type === "session.execution.failed") await engine.onSessionFailed(sessionId, `${e.data?.error?.status ? `HTTP ${e.data.error.status}: ` : ""}${String(e.data?.error?.message ?? e.data?.error?.type ?? "unknown error")}`);
@@ -950,12 +979,7 @@ export default Plugin.define({
 			await engine.shutdown().catch(() => {});
 			for (const sessionId of [...hosts.keys()]) stopHost(sessionId);
 			for (const r of recorders.values()) r.close();
-			try {
-				db?.close();
-			} catch {
-				// ignore
-			}
-			db = undefined;
+			records.close();
 		};
 	},
 });

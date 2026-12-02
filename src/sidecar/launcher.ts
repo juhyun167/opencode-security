@@ -1,4 +1,4 @@
-// Files the launcher needs (docs/DESIGN.md §4.8): the pisec-shell script opencode runs instead of the
+// Files the launcher needs (docs/DESIGN.md §4.8): the ocsec-shell script opencode runs instead of the
 // shell while a run is live, and one binding file per session whose commands must run in the sandbox.
 import { createHash } from "node:crypto";
 import { tmpdir, userInfo } from "node:os";
@@ -11,7 +11,7 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const SHELL_CLIENT = join(dirname(fileURLToPath(import.meta.url)), "shell.mjs");
 
 export function launcherPath(cwd: string): string {
-	return join(controlDir(cwd), "pisec-shell");
+	return join(controlDir(cwd), "ocsec-shell");
 }
 
 function safe(sessionId: string): string {

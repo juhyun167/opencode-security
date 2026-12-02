@@ -1,10 +1,10 @@
-// The security_* tools: pi-security's record tools (src/mcp/tools.ts) plus the control tools of the
+// The security_* tools: the record tools (src/mcp/tools.ts) plus the control tools of the
 // engine, each with the roles that may see and call it (docs/DESIGN.md §4.4). A call is served only
 // for a session bound to the run, in a role and phase that has the tool.
 import { z } from "zod";
 import { leakedFields, leakedFieldsMessage, restoreEscapes } from "../core/input.ts";
-import type { Db } from "../core/db.ts";
-import { addNote, type Binding, createRequest, dismissLead, getRequest, pendingRequests, retireNote, type UserRequest } from "../core/ext.ts";
+import { type Db, transaction } from "../core/db.ts";
+import { addNote, type Binding, createRequest, dismissLead, getRequest, HINT_MAX_CHARS, MAX_ACTIVE_NOTES, NOTE_MAX_CHARS, pendingRequests, retireNote, type UserRequest } from "../core/ext.ts";
 import { runOverview } from "../core/overview.ts";
 import { runDirOf } from "../core/paths.ts";
 import { resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
@@ -179,26 +179,42 @@ const CONTROL_TOOLS: SecTool[] = [
 		name: "add_hint",
 		access: ["front:attending"],
 		description:
-			"Record a direction of the user for the planner (what to focus on, what to leave out, priorities, how to read the request). The planner reads every active hint at the start of each round and follows it. Write it in the user's words, complete enough to be understood without this conversation.",
+			`Record a direction of the user for the planner (what to focus on, what to leave out, priorities, how to read the request). The planner reads every active hint at the start of each round and follows it; it cannot withdraw one. Write it in the user's words, complete enough to be understood without this conversation (at most ${HINT_MAX_CHARS} characters).`,
 		input: { text: z.string().min(3) },
 		handler: (ctx, a) => {
 			const run = requireLiveRun(ctx.db);
 			const id = addNote(ctx.db, run.id, "hint", "user", a.text);
-			ctx.engine.trigger({ notice: `The user gave a direction (note #${id}): ${truncate(a.text, 600)}` });
-			return { note_id: id, next: "The planner reads it in its next round, which starts now." };
+			ctx.engine.trigger({ notice: `The user gave a direction (hint #${id}): ${truncate(a.text, 600)}` });
+			return { hint_id: id, next: "The planner reads it in its next round, which starts now." };
+		},
+	},
+	{
+		name: "retire_hint",
+		access: ["front:attending"],
+		description:
+			"Withdraw a direction the user gave earlier (a hint of security_add_hint), when the user says it no longer applies or replaces it. Only the user decides this: do not withdraw a hint on your own judgment. For a changed direction, withdraw the old hint and record the new one with security_add_hint.",
+		input: { hint_id: z.number().int().positive(), reason: z.string().min(3).describe("What the user said, in a few words") },
+		handler: (ctx, a) => {
+			const run = requireLiveRun(ctx.db);
+			const hint = retireNote(ctx.db, run.id, a.hint_id, "hint", "user", String(a.reason));
+			ctx.engine.trigger({ notice: `The user withdrew the direction hint #${hint.id} ("${truncate(hint.text, 300)}"): ${truncate(String(a.reason), 300)}. It no longer applies; work already dispatched for it may need to be stopped or steered.` });
+			return { retired: hint.id, next: "The planner is told in its next round, which starts now." };
 		},
 	},
 	{
 		name: "add_note",
 		access: ["planner"],
 		description:
-			"Record what later rounds must know and cannot read from the records: a direction you decided against and why, what you are waiting for, how you read a user direction. One or two sentences. Later rounds see every active note; retire notes that no longer apply with retire_note_ids.",
+			`Record a planning judgment that later rounds must know and cannot read from the records: a direction you decided against and why, what you are waiting for, how you read a user direction. One or two sentences (at most ${NOTE_MAX_CHARS} characters). A note is not evidence. Do not write what is true of the target into a note: that is a fact, and only a worker records facts, so dispatch an intent to establish it. Later rounds see every active note, and at most ${MAX_ACTIVE_NOTES} can be active: retire notes that no longer apply, that the records contradict, or that this note replaces with retire_note_ids. Hints are the user's and cannot be retired here.`,
 		input: { text: z.string().min(3).optional(), retire_note_ids: z.array(z.number().int().positive()).optional() },
 		handler: (ctx, a) => {
 			const run = requireLiveRun(ctx.db);
-			for (const id of (a.retire_note_ids ?? []) as number[]) retireNote(ctx.db, run.id, id, "planner");
-			const id = a.text ? addNote(ctx.db, run.id, "decision", "planner", a.text) : undefined;
-			if (id === undefined && !a.retire_note_ids?.length) throw new ReviewError("give text, retire_note_ids, or both");
+			if (!a.text && !a.retire_note_ids?.length) throw new ReviewError("give text, retire_note_ids, or both");
+			// One step: when the new note is refused, the notes it was to replace stay active.
+			const id = transaction(ctx.db, () => {
+				for (const n of (a.retire_note_ids ?? []) as number[]) retireNote(ctx.db, run.id, n, "note", "planner");
+				return a.text ? addNote(ctx.db, run.id, "note", "planner", a.text) : undefined;
+			});
 			return { ...(id !== undefined ? { note_id: id } : {}), ...(a.retire_note_ids?.length ? { retired: a.retire_note_ids } : {}) };
 		},
 	},

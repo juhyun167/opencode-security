@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { openDb, renumberSummary } from "../src/core/db.ts";
 import { idOf, intentDirName, labelOf, parseRef, resolveRef, seqOf } from "../src/core/refs.ts";
-import { SCHEMA_SQL } from "../src/core/schema.ts";
+import { SCHEMA_SQL, SCHEMA_VERSION } from "../src/core/schema.ts";
 import { completeIntent, createRun, defineRun, getNodeRow, recordFacts, reportFinding, setRunStatus } from "../src/core/store.ts";
 import { invokeTool, PLANNER_TOOLS, type ToolContext, WORKER_TOOLS } from "../src/mcp/tools.ts";
 import { activeRun, confirm, tempDb, tempDir } from "./helpers.ts";
@@ -195,7 +195,7 @@ test("a database from before the numbers gets them, and its event log and artifa
 				"fact #1 refuted by fact #2, #99: wrong",
 				"run continued: by the user",
 			]);
-			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "10");
+			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, String(SCHEMA_VERSION));
 			assert.throws(() => db.exec("UPDATE nodes SET seq = 1 WHERE id = 8"), /UNIQUE/);
 			// Runs from before keep their artifact directories under the internal ids; later runs use the numbers.
 			assert.equal(intentDirName(db, getNodeRow(db, 6)!), "6");

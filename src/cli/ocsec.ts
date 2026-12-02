@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { type Db, openDb } from "../core/db.ts";
+import { type Db, DbHandle, openDb } from "../core/db.ts";
 import { accessKey, LINK_NOTE, linksFromElsewhere, linksText, webRecordPath } from "../web/instance.ts";
 import { answerRequest, frontSession, heartbeat, openRound, pendingRequests, postInbox, requestsToShow, removeClient, type UserRequest } from "../core/ext.ts";
 import { footerText } from "../core/footer.ts";
@@ -49,11 +49,17 @@ interface Options {
 
 /** Run one `opencode run` turn of the front session and serve the user until it ends. */
 async function attach(cwd: string, message: string, opts: Options, session?: string): Promise<number> {
-	const db = database(cwd);
+	// The connection follows the file: if the user removes .opencode-security/ while this runs, the
+	// wrapper says so and goes on with the new database instead of answering into the removed one.
+	const records = new DbHandle(dbPathOf(cwd), {
+		prepare: () => mkdirSync(dataDir(cwd), { recursive: true }),
+		onReplaced: () => say(dim("\nThe review records were removed (.opencode-security/ was deleted); the run ended with them.")),
+	});
+	const db = (): Db => records.get()!;
 	const clientId = randomUUID();
 	const beat = () => {
 		try {
-			heartbeat(db, clientId, "wrapper", process.pid);
+			heartbeat(db(), clientId, "wrapper", process.pid);
 		} catch {
 			// the next beat tries again
 		}
@@ -125,7 +131,7 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 				const labels = picks.every((p) => /^\d+$/.test(p) && q.options[Number(p) - 1]) ? picks.map((p) => q.options[Number(p) - 1]!.label) : [line.trim()];
 				answers.push(labels.filter(Boolean));
 			}
-			answerRequest(db, req.id, { answers }, "cli");
+			answerRequest(db(), req.id, { answers }, "cli");
 			return;
 		}
 		say(`\n${req.body}\n`);
@@ -133,8 +139,8 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 			const line = opts.autoApprove ? "y" : await readLine("Approve? [y = approve, n = reject, or type what should change]: ");
 			if (line === undefined) return;
 			const t = line.trim();
-			if (/^(y|yes|approve)$/i.test(t)) answerRequest(db, req.id, { approved: true }, "cli");
-			else answerRequest(db, req.id, { approved: false, ...(t && !/^(n|no|reject)$/i.test(t) ? { feedback: t } : {}) }, "cli");
+			if (/^(y|yes|approve)$/i.test(t)) answerRequest(db(), req.id, { approved: true }, "cli");
+			else answerRequest(db(), req.id, { approved: false, ...(t && !/^(n|no|reject)$/i.test(t) ? { feedback: t } : {}) }, "cli");
 			say(dim(/^(y|yes|approve)$/i.test(t) ? "approved" : "rejected"));
 			return;
 		}
@@ -143,17 +149,17 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		const line = opts.autoApprove ? "1" : await readLine("\nChoose a number, or type your answer: ");
 		if (line === undefined) return;
 		const n = Number(line.trim());
-		answerRequest(db, req.id, { choice: Number.isInteger(n) && options[n - 1] ? options[n - 1] : line.trim() }, "cli");
+		answerRequest(db(), req.id, { choice: Number.isInteger(n) && options[n - 1] ? options[n - 1] : line.trim() }, "cli");
 	};
 
 	const handleTyped = (line: string) => {
 		const t = line.trim();
 		if (!t) return;
-		if (t === "/status") return say(dim(statusLine(db)));
+		if (t === "/status") return say(dim(statusLine(db())));
 		if (t === "/web") return void webLink(true);
 		const m = /^\/(pause|resume|stop|continue|delete)(\s.*)?$/.exec(t);
-		if (m) postInbox(db, "command", `${m[1]}${m[2] ?? ""}`.trim());
-		else postInbox(db, "message", t);
+		if (m) postInbox(db(), "command", `${m[1]}${m[2] ?? ""}`.trim());
+		else postInbox(db(), "message", t);
 	};
 
 	// The web UI that opencode serves while the run is open: its link is shown once, and again on /web.
@@ -177,12 +183,12 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		if (busy) return;
 		busy = true;
 		try {
-			const run = getLiveRun(db);
-			const pending = requestsToShow(db, run?.id);
+			const run = getLiveRun(db());
+			const pending = requestsToShow(db(), run?.id);
 			if (pending.length) await answer(pending[0]!);
 			else while (typed.length && !waiting) handleTyped(typed.shift()!);
 			if (!webShown && run && existsSync(webRecordPath(cwd))) await webLink(false);
-			const status = statusLine(db);
+			const status = statusLine(db());
 			if (status !== lastStatus) {
 				lastStatus = status;
 				say(dim(status));
@@ -202,9 +208,9 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 	clearInterval(beating);
 	rl.close();
 	try {
-		removeClient(db, clientId);
-		say(dim(statusLine(db)));
-		db.close();
+		removeClient(db(), clientId);
+		say(dim(statusLine(db())));
+		records.close();
 	} catch {
 		// ignore
 	}

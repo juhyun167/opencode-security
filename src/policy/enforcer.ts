@@ -33,7 +33,7 @@ export interface EnforcerOptions {
 
 const WRITE_TOOLS = new Set(["write", "edit"]);
 
-/** The path a pi file tool call writes, or undefined for other tools. */
+/** The path a file tool call (write, edit) writes, or undefined for other tools. */
 export function toolWritePath(toolName: string, input: unknown): string | undefined {
 	if (!WRITE_TOOLS.has(toolName)) return undefined;
 	const raw = (input as { path?: unknown } | undefined)?.path;
@@ -188,7 +188,7 @@ export class PolicyEnforcer {
 		return `${request.method} ${canonicalHost(request.host)}${request.port ? `:${request.port}` : ""} (other paths)`;
 	}
 
-	/** Refusal reason when a pi file tool would write a record file. */
+	/** Refusal reason when a file tool would write a record file. */
 	checkRecordWrite(path: string): string | undefined {
 		return recordWriteRefusal(path, this.opts.cwd, [...this.opts.protectedPaths, webRecordPath(this.opts.cwd)]);
 	}

@@ -1,14 +1,14 @@
 // Command-level activity of a run (docs/DESIGN.md §30): every tool call of the planner and the workers,
 // and what they said, one row each. The web UI's Activity conversation reads it together with run_events.
 //
-// Rows are written by the process that makes the call (the planner's pi for the planner, the worker's
-// pi for a worker). A tool row is written as "running" when the tool starts and updated when it ends.
+// Rows are written by the opencode plugin from the sessions' tool and message events. A tool row
+// is written as "running" when the tool starts and updated when it ends.
 // Every write sets rev to one more than the table's highest, so a reader asking for rev > n sees new
 // rows and rows that changed. Recording never disturbs the agent: every error is swallowed.
 import type { Db } from "./db.ts";
 
 /**
- * Tools that wait for the person running pi: the run does not go on until they answer. The web UI
+ * Tools that wait for the person running opencode: the run does not go on until they answer. The web UI
  * tells the user while one of them is open (docs/web-ui/DESIGN.md §7).
  */
 export const USER_WAIT_TOOLS = ["ask_user_question", "request_policy_approval", "request_user_login"] as const;
@@ -38,7 +38,7 @@ export interface ActivityRow {
 	duration_ms: number | null;
 }
 
-const MCP_PREFIX = "security_";
+const TOOL_PREFIX = "security_";
 
 // ── redaction ───────────────────────────────────────────────────
 
@@ -75,9 +75,9 @@ const oneLine = (text: string) => text.replace(/\s*\\\n\s*/g, " ").replace(/\s+/
 
 // ── summaries ───────────────────────────────────────────────────
 
-/** The tool's name as shown: opencode-security's MCP tools without their prefix. */
+/** The tool's name as shown: opencode-security's tools without their prefix. */
 export function toolLabel(toolName: string): string {
-	return toolName.startsWith(MCP_PREFIX) ? toolName.slice(MCP_PREFIX.length) : toolName;
+	return toolName.startsWith(TOOL_PREFIX) ? toolName.slice(TOOL_PREFIX.length) : toolName;
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
@@ -262,7 +262,7 @@ export interface RecorderOptions {
 	level: ActivityLevel | (() => ActivityLevel);
 }
 
-/** Turns pi's tool and message events into rows. One per agent process. */
+/** Turns a session's tool and message events into rows. One per planner or worker session. */
 export class ActivityRecorder {
 	private readonly open = new Map<string, { id: number; started: number }>();
 	private readonly ignored = new Set<string>();
@@ -338,7 +338,7 @@ export class ActivityRecorder {
 		});
 	}
 
-	/** A user message the extension itself sends (the kickoff prompt); it is not something the user said. */
+	/** A user message the plugin itself sends (the kickoff prompt); it is not something the user said. */
 	ignoreUserText(text: string): void {
 		this.ignored.add(text.trim());
 	}

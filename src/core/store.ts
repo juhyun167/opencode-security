@@ -33,7 +33,7 @@ export interface RunRow {
 	id: number;
 	request: string;
 	status: RunStatus;
-	pi_session_id: string | null;
+	front_session_id: string | null;
 	created_at: string;
 	scope_confirmed_at: string | null;
 	pending_confirmation: string | null;
@@ -364,7 +364,7 @@ export function continueRun(db: Db, runId: number, input: { message: string; ses
 		const gap = run.ended_at ? Math.max(0, Date.parse(now) - Date.parse(run.ended_at)) : 0;
 		db.prepare(
 			`UPDATE runs SET status = ?, ended_at = NULL, end_reason = NULL, pending_confirmation = NULL, paused_at = NULL,
-         paused_ms = COALESCE(paused_ms, 0) + ?, pi_session_id = COALESCE(?, pi_session_id) WHERE id = ?`,
+         paused_ms = COALESCE(paused_ms, 0) + ?, front_session_id = COALESCE(?, front_session_id) WHERE id = ?`,
 		).run(status, gap, input.sessionId ?? null, runId);
 		const r = db
 			.prepare(
@@ -492,7 +492,7 @@ export function releaseHeld(db: Db, runId: number): NodeRow[] {
 }
 
 /**
- * Intents a stop outside opencode-security left behind (pi-subagents' stop, before pause existed): failed
+ * Intents a stop outside opencode-security left behind (a worker session ended from outside): failed
  * because their worker was stopped, not because of the work, and not followed up by the planner.
  */
 export function strandedIntents(db: Db, runId: number): NodeRow[] {
@@ -504,7 +504,7 @@ export function strandedIntents(db: Db, runId: number): NodeRow[] {
 }
 
 /** A held intent starts again: in its revived session or with a new worker. Its earlier worker stays in the history. */
-export function continueHeldIntent(db: Db, intentId: number, subagent: { runId: string; asyncDir?: string }, how: HoldMode): void {
+export function continueHeldIntent(db: Db, intentId: number, worker: WorkerSession, how: HoldMode): void {
 	transaction(db, () => {
 		const node = getNodeRow(db, intentId) ?? fail(`intent #${intentId} not found`);
 		const hold = (node.body.hold ?? {}) as Partial<IntentHold>;
@@ -517,7 +517,7 @@ export function continueHeldIntent(db: Db, intentId: number, subagent: { runId: 
 			previous_outcome: null,
 			previous_completion: hold.previous_completion ?? null,
 		});
-		updateNode(db, intentId, { state: "running", body: { subagent, resumes: history, hold: null } });
+		updateNode(db, intentId, { state: "running", body: { subagent: worker, resumes: history, hold: null } });
 		addEvent(db, node.run_id, "intent_state", "system", `${nodeLabel(node)} ${how === "session" ? "continued: in its worker's session" : "started again: by a new worker, from what was recorded"}`, intentId);
 	});
 }
@@ -552,7 +552,7 @@ export function createRun(db: Db, input: { request: string; sessionId?: string; 
 		const live = getLiveRun(db);
 		if (live) fail(`run #${live.id} is still ${live.status}; stop or resume it first`);
 		const r = db
-			.prepare("INSERT INTO runs(id, request, status, pi_session_id, created_at) VALUES (?, ?, 'scoping', ?, ?)")
+			.prepare("INSERT INTO runs(id, request, status, front_session_id, created_at) VALUES (?, ?, 'scoping', ?, ?)")
 			.run(nextId(db, "runs"), input.request.trim(), input.sessionId ?? null, nowIso());
 		const id = Number(r.lastInsertRowid);
 		if (input.language) setRunLanguage(db, id, input.language);
@@ -581,14 +581,14 @@ export function setRunStatus(db: Db, runId: number, status: RunStatus, actor: st
 }
 
 export function setRunSession(db: Db, runId: number, sessionId: string): void {
-	db.prepare("UPDATE runs SET pi_session_id = ? WHERE id = ?").run(sessionId, runId);
+	db.prepare("UPDATE runs SET front_session_id = ? WHERE id = ?").run(sessionId, runId);
 }
 
 export function setReportPath(db: Db, runId: number, path: string): void {
 	db.prepare("UPDATE runs SET report_path = ? WHERE id = ?").run(path, runId);
 }
 
-/** Recorded by the extension from an security_ask_user result; security_define_run consumes it. */
+/** Recorded by the plugin from a security_ask_user result; security_define_run consumes it. */
 export function setPendingConfirmation(db: Db, runId: number, confirmation: Confirmation): void {
 	transaction(db, () => {
 		db.prepare("UPDATE runs SET pending_confirmation = ? WHERE id = ?").run(JSON.stringify(confirmation), runId);
@@ -1014,14 +1014,16 @@ export function claimNextQueued(db: Db, runId: number): NodeRow | undefined {
 	});
 }
 
-export function setIntentSubagent(db: Db, intentId: number, subagent: { runId: string; asyncDir?: string }): void {
-	updateNode(db, intentId, { body: { subagent } });
+/**
+ * The opencode session of an intent's worker. It is kept in the intent's body under "subagent" (runId:
+ * the session id), the key the review record has always used for it.
+ */
+export interface WorkerSession {
+	runId: string;
 }
 
-export function findIntentBySubagentRun(db: Db, subagentRunId: string): NodeRow | undefined {
-	return toNode(
-		db.prepare("SELECT * FROM nodes WHERE kind = 'intent' AND json_extract(body, '$.subagent.runId') = ?").get(subagentRunId) as Row | undefined,
-	);
+export function setIntentSession(db: Db, intentId: number, worker: WorkerSession): void {
+	updateNode(db, intentId, { body: { subagent: worker } });
 }
 
 export function finalizeIntent(
@@ -1059,8 +1061,8 @@ export function requestCancel(db: Db, runId: number, intentId: number, reason: s
 
 export const RESUMABLE_STATES: readonly IntentState[] = ["failed", "exhausted"];
 
-/** Check that an intent can be resumed in its retained worker session; returns the previous worker run id. */
-export function requireResumable(db: Db, runId: number, intentId: number): { node: NodeRow; subagentRunId: string } {
+/** Check that an intent can be resumed in its retained worker session; returns that session's id. */
+export function requireResumable(db: Db, runId: number, intentId: number): { node: NodeRow; sessionId: string } {
 	const run = getRun(db, runId);
 	if (!isLive(run)) fail("there is no live security review run in this session");
 	const node = requireNode(db, runId, intentId, ["intent"], "intent");
@@ -1068,11 +1070,11 @@ export function requireResumable(db: Db, runId: number, intentId: number): { nod
 		fail(`${nodeLabel(node)} is ${node.state}; only ${RESUMABLE_STATES.join(" or ")} intents can be resumed. Create a new intent with parent_ids ["${nodeLabel(node)}"] to continue finished work.`);
 	const rid = node.body.subagent?.runId;
 	if (typeof rid !== "string") fail(`${nodeLabel(node)} has no retained worker session to resume`);
-	return { node, subagentRunId: rid };
+	return { node, sessionId: rid };
 }
 
 /** Record a successful resume: the intent runs again in the revived worker session. */
-export function markIntentResumed(db: Db, intentId: number, subagent: { runId: string; asyncDir?: string }, message: string): void {
+export function markIntentResumed(db: Db, intentId: number, worker: WorkerSession, message: string): void {
 	transaction(db, () => {
 		const node = getNodeRow(db, intentId) ?? fail(`intent #${intentId} not found`);
 		const history = Array.isArray(node.body.resumes) ? node.body.resumes : [];
@@ -1084,17 +1086,9 @@ export function markIntentResumed(db: Db, intentId: number, subagent: { runId: s
 			previous_outcome: node.body.outcome ?? null,
 			previous_completion: node.body.completion ?? null,
 		});
-		updateNode(db, intentId, { state: "running", body: { subagent, resumes: history, outcome: null, completion: null, attention: null, ended_at: null } });
+		updateNode(db, intentId, { state: "running", body: { subagent: worker, resumes: history, outcome: null, completion: null, attention: null, ended_at: null } });
 		addEvent(db, node.run_id, "intent_state", "planner", `${nodeLabel(node)} resumed: ${message}`, intentId);
 	});
-}
-
-/** All worker run ids an intent has used (current first), for matching pi-subagents notices. */
-export function intentSubagentRunIds(node: NodeRow): string[] {
-	const ids: string[] = [];
-	if (typeof node.body.subagent?.runId === "string") ids.push(node.body.subagent.runId);
-	for (const r of (node.body.resumes ?? []) as Array<{ previous_run_id?: string | null }>) if (r.previous_run_id) ids.push(r.previous_run_id);
-	return ids;
 }
 
 export interface WorkerAttention {
@@ -1107,7 +1101,7 @@ export interface WorkerAttention {
 	path?: string;
 }
 
-/** Store the latest pi-subagents attention signal for a running intent. Returns false when it is not running. */
+/** Store the latest attention signal (such as repeated policy refusals) for a running intent. Returns false when it is not running. */
 export function recordAttention(db: Db, intentId: number, attention: WorkerAttention): boolean {
 	return transaction(db, () => {
 		const node = getNodeRow(db, intentId);

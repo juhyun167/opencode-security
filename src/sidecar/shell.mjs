@@ -1,5 +1,5 @@
 // The launcher's second half (docs/DESIGN.md §4.8): runs one shell command of a bound session in that
-// session's sandbox host. Started by the pisec-shell script only when the session has a binding file,
+// session's sandbox host. Started by the ocsec-shell script only when the session has a binding file,
 // so a host that cannot be reached means the command must not run at all.
 //
 //   node shell.mjs <binding file> -c <command>

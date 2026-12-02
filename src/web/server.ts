@@ -1,16 +1,16 @@
-// The web UI server of one working directory (docs/web-ui/ARCHITECTURE.md). It runs inside the pi
-// process, listens on 0.0.0.0, reads the review database through its own read-only
+// The web UI server of one working directory (docs/web-ui/ARCHITECTURE.md). It runs inside the opencode
+// process (or ocsec's, for "ocsec web"), listens on 0.0.0.0, reads the review database through its own read-only
 // connection, and serves the page from files built into dist/web. Every API call needs the
-// session token, which a one-time code from /security-review web is exchanged for.
+// directory's access key, which the link from /security-review web (or ocsec web) carries.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { join, normalize } from "node:path";
-import { type Db, openDb } from "../core/db.ts";
+import { type Db, DbHandle } from "../core/db.ts";
 import * as api from "./api.ts";
 import { ApiError } from "./api.ts";
-import { accessKey, type AccessLinks, accessLinks, candidatePorts, machineAddresses, readAccessKey, removeWebRecord, webKeyPath, writeWebRecord } from "./instance.ts";
+import { accessKey, type AccessLinks, accessLinks, candidatePorts, machineAddresses, readAccessKey, readWebRecord, removeWebRecord, type WebRecord, webKeyPath, writeWebRecord } from "./instance.ts";
 
 export const MAX_STREAMS = 8;
 const AUTH_FAILURE_LIMIT = 10;
@@ -81,9 +81,12 @@ export class WebServer {
 	private server: Server | undefined;
 	private sockets = new Set<Socket>();
 	private streams = new Set<ServerResponse>();
-	private db: Db | undefined;
+	/** The read-only connection; it follows the file, so removed records are not read on (ARCHITECTURE.md §3.3). */
+	private readonly records: DbHandle;
 	private version = 0;
-	private lastData = -1;
+	/** What the last poll saw: no database, or a connection and its change counter. */
+	private seen: string | undefined;
+	private record: WebRecord | undefined;
 	private poller: ReturnType<typeof setInterval> | undefined;
 	private heartbeat: ReturnType<typeof setInterval> | undefined;
 	port = 0;
@@ -92,6 +95,7 @@ export class WebServer {
 		this.opts = opts;
 		this.cwd = opts.cwd;
 		this.assets = loadAssets(opts.assetsDir);
+		this.records = new DbHandle(opts.dbPath, { readOnly: true });
 	}
 
 	get running(): boolean {
@@ -126,11 +130,12 @@ export class WebServer {
 			}
 		}
 		if (lastError) throw lastError;
-		// Never keep pi alive: the server ends with the process (ARCHITECTURE.md §3.2).
+		// Never keep the process alive: the server ends with it (ARCHITECTURE.md §3.2).
 		server.unref();
 		this.server = server;
 		this.port = (server.address() as { port: number }).port;
-		writeWebRecord(this.cwd, { pid: process.pid, port: this.port, instance: this.instance, started_at: new Date().toISOString() });
+		this.record = { pid: process.pid, port: this.port, instance: this.instance, started_at: new Date().toISOString() };
+		writeWebRecord(this.cwd, this.record);
 		this.key();
 		this.poll();
 		this.poller = setInterval(() => this.poll(), this.opts.pollMs ?? 500);
@@ -205,44 +210,51 @@ export class WebServer {
 			server.close(() => resolve());
 			for (const s of this.sockets) s.destroy();
 		});
-		try {
-			this.db?.close();
-		} catch {
-			// already closed
-		}
-		this.db = undefined;
+		this.records.close();
+		this.seen = undefined;
 	}
 
-	/** The read-only connection, opened once the database exists (ARCHITECTURE.md §3.3). */
-	private database(): Db | undefined {
-		if (this.db) return this.db;
-		if (!existsSync(this.opts.dbPath)) return undefined;
+	/**
+	 * Write this server's record again when it is gone (the user removed .opencode-security/): other
+	 * processes find the server through it, and the sandbox refuses the port it names.
+	 */
+	ensureRecord(): void {
+		if (!this.server || !this.record || readWebRecord(this.cwd)) return;
 		try {
-			this.db = openDb(this.opts.dbPath, { readOnly: true });
+			writeWebRecord(this.cwd, this.record);
 		} catch {
-			this.db = undefined;
+			// the next poll tries again
 		}
-		return this.db;
+	}
+
+	/** The read-only connection, opened once the database exists, and opened again when its file is replaced. */
+	private database(): Db | undefined {
+		try {
+			return this.records.get();
+		} catch {
+			return undefined;
+		}
 	}
 
 	private poll(): void {
 		this.key();
-		const had = !!this.db;
+		this.ensureRecord();
 		const db = this.database();
-		if (!db) return;
-		let v: number;
-		try {
-			v = dataVersion(db);
-		} catch {
-			return;
-		}
-		if (v !== this.lastData || !had) {
-			const first = this.lastData === -1;
-			this.lastData = v;
-			if (!first || !had) {
-				this.version++;
-				this.broadcast(`event: change\ndata: ${JSON.stringify({ version: this.version })}\n\n`);
+		let now = "none";
+		if (db) {
+			try {
+				now = `${this.records.generation}:${dataVersion(db)}`;
+			} catch {
+				return;
 			}
+		}
+		// Pages are told of every change: new records, another database, or none any more.
+		if (now === this.seen) return;
+		const first = this.seen === undefined;
+		this.seen = now;
+		if (!first) {
+			this.version++;
+			this.broadcast(`event: change\ndata: ${JSON.stringify({ version: this.version })}\n\n`);
 		}
 	}
 

@@ -3,7 +3,7 @@
 // the records changed. The page then fetches again only what it shows; unchanged answers are 304.
 import { useEffect, useRef, useState } from "preact/hooks";
 
-const TOKEN_KEY = "pisec.token";
+const TOKEN_KEY = "ocsec.token";
 
 export type Access = "ok" | "none" | "revoked";
 export type Connection = "connecting" | "live" | "reconnecting" | "disconnected" | "ended";
@@ -227,7 +227,7 @@ export function startStream(delay = 1000): void {
 	})();
 }
 
-/** "Try again" after the page gave up or pi ended. */
+/** "Try again" after the page gave up or opencode ended. */
 export function reconnect(): void {
 	lostSince = undefined;
 	endReason.set(undefined);

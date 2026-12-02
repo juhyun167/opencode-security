@@ -81,7 +81,7 @@ export function trustTargetCas(paths: string[] | undefined): string | undefined 
 	if (!fresh.length) return undefined;
 	const api = tls as unknown as { setDefaultCACertificates?: (certs: string[]) => void; getCACertificates?: (type: string) => string[] };
 	if (!api.setDefaultCACertificates || !api.getCACertificates)
-		return `targetCaCerts needs Node 22.19 or newer (this is ${process.version}); alternatively start pi with NODE_EXTRA_CA_CERTS=<file>`;
+		return `targetCaCerts needs Node 22.19 or newer (this is ${process.version}); alternatively start opencode with NODE_EXTRA_CA_CERTS=<file>`;
 	const pems: string[] = [];
 	for (const path of fresh) {
 		let text: string;
@@ -249,7 +249,7 @@ export function withChromiumMachRule(wrapped: string): string {
  * NO_PROXY, which would make in-scope local targets unreachable (direct connections are blocked);
  * Node's fetch and Java skip proxies for local hosts unless told otherwise (spikes/REPORT.md S6).
  */
-/** Node for the relay command: this process's node, unless pi runs as a compiled binary. */
+/** Node for the relay command: this process's node, unless it runs as a compiled binary (opencode's Bun). */
 function nodeForTools(): string {
 	return /^node(\.exe)?$/i.test(process.execPath.split("/").pop() ?? "") ? process.execPath : "node";
 }
@@ -318,19 +318,19 @@ const tunnel = (port) => new Promise((r) => {
   const s = net.connect(Number(p.u.port), p.u.hostname); let b = ""; let sent = false;
   const done = (v) => { s.destroy(); r(v); };
   s.on("connect", () => s.write("CONNECT 127.0.0.1:" + port + " HTTP/1.1\\r\\nHost: 127.0.0.1:" + port + "\\r\\n" + (p.auth["proxy-authorization"] ? "Proxy-Authorization: " + p.auth["proxy-authorization"] + "\\r\\n" : "") + "\\r\\n"));
-  s.on("data", (d) => { b += d; if (!sent && /^HTTP\\/1\\.[01] 200/.test(b) && b.includes("\\r\\n\\r\\n")) { sent = true; b = ""; s.write("GET /pisec-tunnel HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n"); } else if (sent && b.includes("pisec-ok")) done("passed"); });
+  s.on("data", (d) => { b += d; if (!sent && /^HTTP\\/1\\.[01] 200/.test(b) && b.includes("\\r\\n\\r\\n")) { sent = true; b = ""; s.write("GET /ocsec-tunnel HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n"); } else if (sent && b.includes("ocsec-ok")) done("passed"); });
   s.on("close", () => r(sent ? "closed" : "refused")); s.on("error", () => r("error")); s.setTimeout(5000, () => done("timeout"));
 });
 let w; try { fs.writeFileSync(W, "x"); w = "written"; } catch (e) { w = e.code || "error"; }
 (async () => {
   const out = { direct: await direct(), allowed: await viaProxy(P), denied: await viaProxy(D), write: w };
-  if (MODE === "inspect") { out.request = await viaProxy(P, "/pisec-deny"); out.tunnel = await tunnel(P); }
-  console.log("PISEC-PROBE " + JSON.stringify(out));
+  if (MODE === "inspect") { out.request = await viaProxy(P, "/ocsec-deny"); out.tunnel = await tunnel(P); }
+  console.log("OCSEC-PROBE " + JSON.stringify(out));
 })();
 `;
 
 /** Path the inspection self-test expects the request judge path to refuse. */
-const SELF_TEST_DENY_PATH = "/pisec-deny";
+const SELF_TEST_DENY_PATH = "/ocsec-deny";
 
 function listen(server: Server): Promise<number> {
 	return new Promise((resolve, reject) => {
@@ -388,7 +388,7 @@ class SrtSandbox implements CommandSandbox {
 	/** Wraps are serialized: a browser wrap on Linux changes srt's configuration for its duration. */
 	private wrapChain: Promise<unknown> = Promise.resolve();
 	private browserDir: string | undefined;
-	/** ssh, scp, sftp and pisec-connect through the proxy (docs/DESIGN.md §28.3); first in every command's PATH. */
+	/** ssh, scp, sftp and ocsec-connect through the proxy (docs/DESIGN.md §28.3); first in every command's PATH. */
 	private toolsDir: string | undefined;
 	private readonly restartHooks = new Set<(wrap: BrowserWrap) => Promise<void>>();
 	private readonly watchers = new Map<string, string[]>();
@@ -425,8 +425,8 @@ class SrtSandbox implements CommandSandbox {
 		this.upstream = upstream;
 		this.options = options;
 		// A short path: Unix socket paths are limited to about 100 bytes, and os.tmpdir() is long on macOS.
-		this.browserDir = mkdtempSync(join(realpathSync(existsSync("/tmp") ? "/tmp" : tmpdir()), "pisec-b-"));
-		this.toolsDir = mkdtempSync(join(realpathSync(existsSync("/tmp") ? "/tmp" : tmpdir()), "pisec-t-"));
+		this.browserDir = mkdtempSync(join(realpathSync(existsSync("/tmp") ? "/tmp" : tmpdir()), "ocsec-b-"));
+		this.toolsDir = mkdtempSync(join(realpathSync(existsSync("/tmp") ? "/tmp" : tmpdir()), "ocsec-t-"));
 		writeNetTools(this.toolsDir, nodeForTools());
 		await this.initialize(mgr, "normal");
 		this.mgr = mgr;
@@ -608,9 +608,9 @@ class SrtSandbox implements CommandSandbox {
 		const seen: string[] = [];
 		const ok = createServer((q, r) => {
 			seen.push(q.url ?? "");
-			r.end("pisec-ok");
+			r.end("ocsec-ok");
 		});
-		const other = createServer((_q, r) => r.end("pisec-should-not-reach"));
+		const other = createServer((_q, r) => r.end("ocsec-should-not-reach"));
 		try {
 			const [allowPort, denyPort] = await Promise.all([listen(ok), listen(other)]);
 			this.testAllow.add(allowPort);
@@ -631,16 +631,16 @@ class SrtSandbox implements CommandSandbox {
 			} finally {
 				lease.release();
 			}
-			const line = out.split("\n").find((l) => l.startsWith("PISEC-PROBE "));
+			const line = out.split("\n").find((l) => l.startsWith("OCSEC-PROBE "));
 			if (!line) return `self-test produced no result: ${explainSandboxFailure(out.trim().slice(-300) || "(no output)")}`;
-			const r = JSON.parse(line.slice("PISEC-PROBE ".length)) as Record<string, string>;
+			const r = JSON.parse(line.slice("OCSEC-PROBE ".length)) as Record<string, string>;
 			if (r.write === "written") return "self-test: a write to a protected record file was not blocked";
 			if (r.direct === "connected") return "self-test: a direct network connection was not blocked";
-			if (!String(r.allowed).startsWith("200:pisec-ok")) return `self-test: an allowed connection through the sandbox proxy failed (${r.allowed})`;
+			if (!String(r.allowed).startsWith("200:ocsec-ok")) return `self-test: an allowed connection through the sandbox proxy failed (${r.allowed})`;
 			if (String(r.denied).startsWith("200")) return "self-test: a denied connection through the sandbox proxy was not blocked";
 			if (inspect) {
 				if (!String(r.request).startsWith("403") || seen.some((u) => u.startsWith(SELF_TEST_DENY_PATH))) return `self-test: a refused HTTP request was not blocked (${r.request})`;
-				if (r.tunnel === "passed" || seen.some((u) => u.startsWith("/pisec-tunnel"))) return "self-test: a tunnel the proxy cannot read was not refused";
+				if (r.tunnel === "passed" || seen.some((u) => u.startsWith("/ocsec-tunnel"))) return "self-test: a tunnel the proxy cannot read was not refused";
 			}
 			return undefined;
 		} catch (error) {

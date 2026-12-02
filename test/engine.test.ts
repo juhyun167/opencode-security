@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_CONFIG, type SecurityConfig } from "../src/config.ts";
-import { frontSession, getRequest, liveBinding, pendingRequests, answerRequest } from "../src/core/ext.ts";
+import { frontSession, getRequest, listNotes, liveBinding, pendingRequests, answerRequest } from "../src/core/ext.ts";
 import { addIntents, completeIntent, defineRun, getRun, intentCounts, isPaused, listGoals, listIntents, proveGoal, recordFacts } from "../src/core/store.ts";
 import { Engine, type EngineHost, type SidecarBinding } from "../src/engine/engine.ts";
 import { accessOf, callTool, SECURITY_TOOLS, toolsFor, type CallContext } from "../src/tools/registry.ts";
@@ -103,6 +103,14 @@ test("a run: first round, workers up to the limit, the next round is told what t
 
 		// notes and dismissed leads reach later rounds; the worker tools are not the planner's
 		await s.call(round2.id, "add_note", { text: "Handler 9 is out of scope per the user." });
+		// a hint is the user's: the front session records and withdraws it, the planner cannot retire it
+		const hint = JSON.parse(await s.call("front", "add_hint", { text: "Leave handler 9 out." })).hint_id as number;
+		await assert.rejects(s.call(round2.id, "add_note", { text: "Done with that.", retire_note_ids: [hint] }), /is a hint, a direction of the user/);
+		assert.deepEqual(listNotes(s.t.db, run.id).map((n) => n.kind), ["note", "hint"], "the refused call changed nothing");
+		await assert.rejects(s.call(round2.id, "retire_hint", { hint_id: hint, reason: "done" }), /not available/);
+		assert.ok(toolsFor("front:attending").some((x) => x.name === "retire_hint") && !toolsFor("planner").some((x) => x.name === "retire_hint"));
+		assert.equal(JSON.parse(await s.call("front", "retire_hint", { hint_id: hint, reason: "the user wants handler 9 reviewed after all" })).retired, hint);
+		assert.deepEqual(listNotes(s.t.db, run.id).map((n) => n.kind), ["note"]);
 		await s.call(round2.id, "dismiss_lead", { intent_id: 1, lead: 1, reason: "out of scope" });
 		await assert.rejects(s.call(round2.id, "record_facts", { facts: [] }), /not available/);
 		assert.ok(!toolsFor("worker").some((x) => x.name === "dispatch_intents"));

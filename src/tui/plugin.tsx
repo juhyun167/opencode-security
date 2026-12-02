@@ -1,6 +1,6 @@
 // opencode-security in the opencode terminal UI (docs/DESIGN.md §4.7): the run's status under the
 // prompt, the dialogs in which the user confirms the scope and approves the network policy, and a
-// control panel (/security-review chosen without arguments) with the run state and the switches of the rules of engagement.
+// control panel (its own key, ctrl+] by default, or the command palette) with the run state and the switches of the rules of engagement.
 // It talks to the server plugin through its RPC (src/rpc.ts) only.
 import { Plugin } from "@opencode/plugin/tui";
 import { createSignal, For, Show } from "solid-js";
@@ -11,6 +11,8 @@ const POLL_MS = 1000;
 /** The mark before the status of a run that is at work: one frame every SPIN_MS. */
 const SPIN_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPIN_MS = 80;
+/** The control panel's key until the server says which one the settings name (panelShortcut). */
+const DEFAULT_PANEL_KEY = "ctrl+]";
 
 type Choice = { key: string; label: string; description?: string; value: string };
 
@@ -29,6 +31,9 @@ export default Plugin.define({
 		const client = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 		const at = () => (context.location ? { location: context.location } : undefined);
 		const [state, setState] = createSignal<RpcState>(EMPTY);
+		/** The control panel's key; "none" leaves it to the command palette. */
+		const panelKey = () => state().panelShortcut ?? DEFAULT_PANEL_KEY;
+		const panelHint = () => (panelKey() === "none" ? "the control panel (ctrl+p)" : `the control panel (${panelKey()})`);
 		/** The request whose dialog is open, and those the user closed without answering (offered again in the panel). */
 		let open: number | undefined;
 		const dismissed = new Set<number>();
@@ -111,7 +116,7 @@ export default Plugin.define({
 										</box>
 									</Show>
 								</box>
-								<text fg={theme().text.muted}>esc closes without answering; the control panel (/security-review) opens it again</text>
+								<text fg={theme().text.muted}>esc closes without answering; {panelHint()} opens it again</text>
 							</box>
 						);
 					},
@@ -181,6 +186,7 @@ export default Plugin.define({
 						<text fg={state().requests.length ? theme().text.feedback.warning.base : theme().text.muted} wrapMode="none">
 							{spinning() ? `${SPIN_FRAMES[frame()]} ` : ""}
 							{state().status}
+							{panelKey() === "none" ? "" : ` · ${panelKey()} panel`}
 						</text>
 					</box>
 				</Show>
@@ -292,9 +298,9 @@ export default Plugin.define({
 					description: "open the control panel: run state, requests waiting for you, rules, runs, web UI",
 					group: "Security review",
 					palette: true,
-					// The same name as the server's command, without arguments: chosen from the completion list it
-					// opens the panel at once; with arguments the prompt sends the text to the server's command.
-					slash: { name: "security-review" },
+					// A key of its own, not a slash command: opencode lists a slash command of the terminal UI and the
+					// server's /security-review side by side, so the same name would appear twice in the completion list.
+					bind: panelKey() === "none" ? false : panelKey(),
 					run: () => void panel(),
 				},
 			],
