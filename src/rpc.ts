@@ -17,7 +17,7 @@ export const SecurityRpc = {
 		deletion: { input: object, output: object },
 		/** Delete run { id } after the user confirmed in the terminal UI: { message } or { error }. */
 		deleteRun: { input: object, output: object },
-		/** Start the web UI if needed and give a new access link: { text } or { error }. */
+		/** Start the web UI if needed and give its addresses: { text } or { error }. */
 		web: { input: object, output: object },
 	},
 	events: {},

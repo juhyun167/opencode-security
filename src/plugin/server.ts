@@ -29,7 +29,7 @@ import { closePrograms, ghidraCall, ghidraClose, ghidraOpen, ghidraReference, ty
 import { recordBlock } from "../core/policy-store.ts";
 import { MODEL_RETRIES, retryDecision } from "../engine/retry.ts";
 import { currentWebServer, startWeb, stopWeb } from "../web/host.ts";
-import { accessKey, LINK_NOTE, linksText } from "../web/instance.ts";
+import { accessLinks, LINK_NOTE, linksText } from "../web/instance.ts";
 import type { WebServer } from "../web/server.ts";
 import { renderOverviewText } from "../core/overview.ts";
 import { type RpcState, SecurityRpc } from "../rpc.ts";
@@ -50,7 +50,7 @@ const COMMAND = "security-review";
 const AGENT_COLOR = "#e5484d";
 const NAMESPACE = "security";
 const HOST_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "sidecar", "host.ts");
-const USAGE = "Usage: /security-review <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | status | report | web [reset | stop]. In the terminal UI the control panel opens with its key (ctrl+] unless panelShortcut says otherwise) or from the command palette (ctrl+p): Security review: control panel.";
+const USAGE = "Usage: /security-review <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | status | report | web [stop]. In the terminal UI the control panel opens with its key (ctrl+] unless panelShortcut says otherwise) or from the command palette (ctrl+p): Security review: control panel.";
 const CONSOLIDATED_REPORT_FILE = "security-review.md";
 
 /** Built-in tools each role keeps; every other tool is taken from the session's requests. */
@@ -484,12 +484,12 @@ export default Plugin.define({
 		// ── web UI ────────────────────────────────────────────────────
 		// Served by this process from the start of a run (docs/DESIGN.md §10), unless another process
 		// already serves this directory. Failures never disturb a run.
-		const ensureWeb = async (): Promise<{ server?: WebServer; note?: string }> => {
+		const ensureWeb = async (): Promise<{ server?: WebServer; port?: number; note?: string }> => {
 			try {
 				const r = await startWeb({ cwd, dbPath: dbPathOf(cwd) });
 				if (r.kind === "started") log(`web UI: http://127.0.0.1:${r.server.port}`);
 				if (r.kind === "started" || r.kind === "running") return { server: r.server };
-				if (r.kind === "elsewhere") return { note: `another process (pid ${r.pid}) serves this directory's web UI on port ${r.port}; run "ocsec web" in a terminal for a link` };
+				if (r.kind === "elsewhere") return { port: r.port, note: `another process (pid ${r.pid}) serves this directory's web UI` };
 				const reason = r.kind === "failed" ? r.reason : "unknown";
 				log(`web UI: ${reason}`);
 				return { note: `the web UI could not start: ${reason}` };
@@ -500,8 +500,14 @@ export default Plugin.define({
 		};
 		const webLinkText = async (): Promise<{ text?: string; error?: string }> => {
 			const web = await ensureWeb();
-			if (!web.server) return { error: web.note ?? "the web UI is not running" };
-			return { text: `${linksText(web.server.accessLinks())}\n${LINK_NOTE}` };
+			const port = web.server?.port ?? web.port;
+			if (!port) return { error: web.note ?? "the web UI is not running" };
+			return { text: `${linksText(accessLinks(port))}\n${LINK_NOTE}` };
+		};
+		/** The web UI's addresses for the message that starts a run, or why there is none. */
+		const webStartLines = async (): Promise<string> => {
+			const link = await webLinkText();
+			return link.text ? `Web UI (read-only): ${link.text.split("\n").slice(0, -1).join("\n")}` : `Web UI: not available (${link.error}).`;
 		};
 
 		/** What opencode would refuse in the planner's and the workers' model, read from its model list. */
@@ -586,11 +592,6 @@ export default Plugin.define({
 					const link = await webLinkText();
 					return link.text ? `[opencode-security] Web UI of this directory's review records:\n${link.text}\nShow the user these lines exactly as written, and nothing else.` : say(`${link.error}.`);
 				}
-				if (text === "web reset") {
-					accessKey(cwd, { reset: true });
-					const link = await webLinkText();
-					return `[opencode-security] The access key of the web UI was reset: earlier links and signed-in browsers no longer have access.${link.text ? `\n${link.text}` : ""}\nShow the user these lines exactly as written, and nothing else.`;
-				}
 				if (text === "web stop") return say((await stopWeb("stopped by the user")) ? "The web UI was stopped." : "The web UI is not running in this opencode process.");
 				if (text === "continue" || text.startsWith("continue ")) {
 					await checkModels();
@@ -618,8 +619,8 @@ export default Plugin.define({
 				}
 				await ctx.session.switchAgent({ sessionID: sessionId, agent: FRONT_AGENT }).catch(() => {});
 				const up = resolveUpstream(process.env, config.upstreamProxy);
-				void ensureWeb();
-				const { kickoff } = await engine.startRun({ request, frontSessionId: sessionId, sandbox, ...(up.description ? { upstream: up.description } : {}) });
+				const web = await webStartLines();
+				const { kickoff } = await engine.startRun({ request, frontSessionId: sessionId, sandbox, web, ...(up.description ? { upstream: up.description } : {}) });
 				return `${kickoff}${settingsNote}`;
 			} catch (error) {
 				if (error instanceof ReviewError) return say(error.message);

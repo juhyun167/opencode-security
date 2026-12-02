@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { type Db, DbHandle, openDb } from "../core/db.ts";
-import { accessKey, LINK_NOTE, linksFromElsewhere, linksText, webRecordPath } from "../web/instance.ts";
+import { accessLinks, LINK_NOTE, linksFromElsewhere, linksText, webRecordPath } from "../web/instance.ts";
 import { answerRequest, frontSession, heartbeat, openRound, pendingRequests, postInbox, requestsToShow, removeClient, type UserRequest } from "../core/ext.ts";
 import { footerText } from "../core/footer.ts";
 import { dataDir, dbPathOf } from "../core/paths.ts";
@@ -19,7 +19,7 @@ const USAGE = `Usage:
   ocsec pause | stop                                         pause or stop the live run (stop asks whether to keep or delete it)
   ocsec delete <run>                                         delete an ended run, after a confirmation
   ocsec report                                               write ./security-review.md from all completed runs
-  ocsec web [reset]                                          show the link of the read-only web UI (serving it if nothing does); reset replaces the access key
+  ocsec web                                                  show the address of the read-only web UI (serving it if nothing does)
   ocsec status | runs                                        show the run's state, or the runs of this directory
 
 While a review runs, type a message for the review's agent, or /pause, /resume [message], /stop, /status, /web.`;
@@ -162,7 +162,7 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		else postInbox(db(), "message", t);
 	};
 
-	// The web UI that opencode serves while the run is open: its link is shown once, and again on /web.
+	// The web UI that opencode serves while the run is open: its address is shown once, and again on /web.
 	let webShown = false;
 	let webTried = 0;
 	const webLink = async (asked: boolean): Promise<void> => {
@@ -174,7 +174,7 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 			return;
 		}
 		webShown = true;
-		say(`\n${bold("Web UI")} (read-only, while this run is open; type /web to see the link again)\n${linksText(got.links)}\n${dim(LINK_NOTE)}\n`);
+		say(`\n${bold("Web UI")} (read-only, while this run is open; type /web to see the address again)\n${linksText(got.links)}\n${dim(LINK_NOTE)}\n`);
 	};
 
 	let lastStatus = "";
@@ -260,20 +260,12 @@ async function main(): Promise<number> {
 		}
 		case "web": {
 			// The read-only web UI of this directory's records, served by this process until it is stopped.
-			if (text === "reset") {
-				// A new key: the server that runs, here or in opencode, reads it at once.
-				accessKey(cwd, { reset: true });
-				const got = await linksFromElsewhere(cwd);
-				return say(`The access key was reset: earlier links and signed-in browsers no longer have access.${got ? `\n${linksText(got.links)}` : ""}`), 0;
-			}
 			const { startWeb, stopWeb } = await import("../web/host.ts");
 			const result = await startWeb({ cwd, dbPath: dbPathOf(cwd) });
 			if (result.kind === "failed") return say(`The web UI could not start: ${result.reason}`), 1;
 			if (result.kind === "elsewhere") {
-				// opencode serves it (a run is open there): ask that server for a link.
-				const got = await linksFromElsewhere(cwd);
-				if (!got) return say(`Another process (pid ${result.pid}) serves this directory's web UI on port ${result.port}, and it gave no access link.`), 1;
-				return say(`opencode-security web UI (served by pid ${result.pid}):\n${linksText(got.links)}\n${LINK_NOTE}`), 0;
+				// opencode serves it (a run is open there).
+				return say(`opencode-security web UI (served by pid ${result.pid}):\n${linksText(accessLinks(result.port))}\n${LINK_NOTE}`), 0;
 			}
 			say(`opencode-security web UI:\n${linksText(result.server.accessLinks())}\n${LINK_NOTE}\nCtrl-C stops it.`);
 			const rl = createInterface({ input: process.stdin });

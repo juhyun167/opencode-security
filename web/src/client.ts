@@ -1,11 +1,7 @@
-// Access and data for the page (docs/web-ui/ARCHITECTURE.md §4, §5.3): the one-time code is
-// exchanged for the session token, every API call carries it, and one stream tells the page when
-// the records changed. The page then fetches again only what it shows; unchanged answers are 304.
+// Data for the page (docs/web-ui/ARCHITECTURE.md §5.3): the API needs no key, and one stream tells
+// the page when the records changed. The page then fetches again only what it shows; unchanged answers are 304.
 import { useEffect, useRef, useState } from "preact/hooks";
 
-const TOKEN_KEY = "ocsec.token";
-
-export type Access = "ok" | "none" | "revoked";
 export type Connection = "connecting" | "live" | "reconnecting" | "disconnected" | "ended";
 
 type Listener = () => void;
@@ -31,7 +27,6 @@ class Store<T> {
 	}
 }
 
-export const access = new Store<Access>("none");
 export const connection = new Store<Connection>("connecting");
 /** Moves on every change notice: resources fetch again when it does. */
 export const dataVersion = new Store(0);
@@ -47,27 +42,10 @@ export function useStore<T>(store: Store<T>): T {
 	return store.get();
 }
 
-// The key stays in this browser, so the address opens the page again without the link.
-function token(): string | null {
-	return localStorage.getItem(TOKEN_KEY);
-}
-
-function revoke(): void {
-	localStorage.removeItem(TOKEN_KEY);
-	cache.clear();
-	access.set("revoked");
-	stopStream();
-}
-
-/** Read #k=<key> from the access link, keep it, and remove it from the address at once. */
+/** Forget what the access keys of earlier versions left: a key in the address, and the stored one. */
 export async function bootstrap(): Promise<void> {
-	const key = /^#k=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
-	if (key) {
-		history.replaceState(null, "", location.pathname + location.search);
-		localStorage.setItem(TOKEN_KEY, key);
-		cache.clear();
-	}
-	access.set(token() ? "ok" : "none");
+	if (/^#k=/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+	for (const old of ["ocsec.token", "pisec.token"]) localStorage.removeItem(old);
 }
 
 export class HttpError extends Error {
@@ -82,18 +60,9 @@ const cache = new Map<string, { etag: string; data: unknown }>();
 
 /** keep: false for addresses asked once (activity cursors), so the cache does not grow with them. */
 export async function getJson<T>(path: string, keep = true): Promise<T> {
-	const t = token();
-	if (!t) {
-		revoke();
-		throw new HttpError(401, "no access");
-	}
 	const hit = cache.get(path);
-	const res = await fetch(path, { headers: { Authorization: `Bearer ${t}`, ...(hit ? { "If-None-Match": hit.etag } : {}) } });
+	const res = await fetch(path, { headers: hit ? { "If-None-Match": hit.etag } : {} });
 	if (res.status === 304 && hit) return hit.data as T;
-	if (res.status === 401) {
-		revoke();
-		throw new HttpError(401, "no access");
-	}
 	if (!res.ok) {
 		let message = `${res.status} ${res.statusText}`;
 		try {
@@ -177,10 +146,7 @@ export function startStream(delay = 1000): void {
 	controller = ctl;
 	void (async () => {
 		try {
-			const t = token();
-			if (!t) return revoke();
-			const res = await fetch("/api/events", { headers: { Authorization: `Bearer ${t}` }, signal: ctl.signal });
-			if (res.status === 401) return revoke();
+			const res = await fetch("/api/events", { signal: ctl.signal });
 			if (!res.ok || !res.body) throw new Error(String(res.status));
 			heard();
 			const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

@@ -47,7 +47,7 @@ export default Plugin.define({
 				// A server without the plugin, or a directory without a run, answers with an error or nothing.
 				const next = (await rpc.state({ client, ...(overview ? { overview: true } : {}) }, at())) ?? EMPTY;
 				setState(next);
-				// The web UI came up with a run: show its access link once.
+				// The web UI came up with a run: show its address once.
 				if (next.web && next.run?.live && announced !== next.web.port) {
 					announced = next.web.port;
 					void rpc
@@ -228,7 +228,7 @@ export default Plugin.define({
 			else if (result.version) toast(`Policy v${result.version} is in force for every command of the run.`, "success");
 			return rules();
 		};
-		/** A new access link of the web UI, in a dialog the user can copy from. */
+		/** The web UI's address, in a dialog the user can copy from. */
 		const webLink = async (): Promise<void> => {
 			try {
 				const link = await rpc.web({}, at());
@@ -269,7 +269,7 @@ export default Plugin.define({
 					{ title: "Run state", description: "scope, goals, plan, intents, findings", value: "overview", category: "Review" },
 					{ title: "Rules of engagement", description: "the policy in force; switch rules on or off", value: "rules", category: "Review" },
 					{ title: "Runs", description: "the runs of this directory; delete one", value: "runs", category: "Review" },
-					{ title: "Web UI", description: s.web ? `a new access link for 127.0.0.1:${s.web.port}` : "start it and get an access link", value: "web", category: "Review" },
+					{ title: "Web UI", description: s.web ? `its address: http://127.0.0.1:${s.web.port}/` : "start it and show its address", value: "web", category: "Review" },
 					...(s.run.live && !s.run.paused ? [{ title: "Pause the run", value: "pause", category: "Run" }] : []),
 					...(s.run.live && s.run.paused ? [{ title: "Resume the run", value: "resume", category: "Run" }] : []),
 					...(s.run.live ? [{ title: "Stop the run", description: "a partial report is written", value: "stop", category: "Run" }] : []),

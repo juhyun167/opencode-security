@@ -298,10 +298,11 @@ export function plannerPrompt(lang: string | undefined, maxWorkers = 8, browser:
 	return [`${PLANNER_ROLE}\n${TOOLS_NOTE(browser, web, ghidra)}`, PLANNER_ACTIVE.replace("{MAX_NEW}", String(maxWorkers)), PLANNER_BOUNDARIES].join("\n\n") + outputLanguageDirective(lang);
 }
 
-export function kickoffMessage(request: string, runId: number, cwd: string): string {
+/** web: the web UI's addresses, shown to the user with the start of the run. */
+export function kickoffMessage(request: string, runId: number, cwd: string, web?: string): string {
 	return `${request}
 
-[opencode-security] Security review run #${runId} started in ${cwd}.
+[opencode-security] Security review run #${runId} started in ${cwd}.${web ? `\n${web}` : ""}
 Begin scoping: orient yourself, check prior runs, draft scope and goals, and
 confirm them with me via security_ask_user. Then have me approve the rules of
 engagement with security_request_policy_approval before calling security_define_run.`;

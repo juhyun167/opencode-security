@@ -6,7 +6,7 @@ import { getPolicy, type PolicyVersion, recordBlock } from "../core/policy-store
 import type { NetJudge, RequestJudge, SandboxFs, TunnelJudge } from "../sandbox/runtime.ts";
 import { existsSync } from "node:fs";
 import { webUiRefusal } from "../web/guard.ts";
-import { webKeyPath, webRecordPath } from "../web/instance.ts";
+import { webRecordPath } from "../web/instance.ts";
 import { browserAllowed, canonicalHost, ghidraAllowed, type Decision, decideHttp, decideNet, decideTunnel, describeRequest, type HttpRequestInfo, needsAddresses, needsInspection, recordWriteRefusal, sandboxFilesystem } from "./policy.ts";
 
 /** Distinct refused request targets recorded per actor before further ones are summed up in one row. */
@@ -200,9 +200,7 @@ export class PolicyEnforcer {
 	 */
 	sandboxFs(): SandboxFs {
 		const web = webRecordPath(this.opts.cwd);
-		// The web UI's access key is protected the same way: a command must not replace it.
-		const key = webKeyPath(this.opts.cwd);
-		return sandboxFilesystem(this.opts.cwd, [...this.opts.protectedPaths, ...(existsSync(web) ? [web] : []), ...(existsSync(key) ? [key] : [])]);
+		return sandboxFilesystem(this.opts.cwd, [...this.opts.protectedPaths, ...(existsSync(web) ? [web] : [])]);
 	}
 
 	/** Record a sandbox failure for this actor (the command was refused). */

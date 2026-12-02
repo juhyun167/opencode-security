@@ -1,31 +1,14 @@
 // Entry of the web UI page (docs/web-ui/DESIGN.md, ARCHITECTURE.md).
 import { render } from "preact";
 import { useEffect } from "preact/hooks";
-import { access, bootstrap, dataVersion, reconnect, startStream, useResource, useStore } from "./client.ts";
-import { Callout, EmptyState, Logo } from "./components.tsx";
+import { bootstrap, startStream, useResource } from "./client.ts";
+import { Callout, EmptyState } from "./components.tsx";
 import { ConstraintsView } from "./constraints.tsx";
 import { FindingsView } from "./findings.tsx";
 import { OverviewView } from "./overview.tsx";
 import { href, NAV, navigate, useRoute, VIEWS } from "./router.ts";
 import { Shell } from "./shell.tsx";
 import type { Meta, RunStatus, RunSummary } from "./types.ts";
-
-function Gate({ revoked }: { revoked: boolean }) {
-	return (
-		<div class="gate">
-			<span class="gate__logo">
-				<Logo />
-			</span>
-			<h1 class="statement">{revoked ? "This browser no longer has access." : "Open this page with its access link."}</h1>
-			<p>
-				{revoked
-					? "The access key was reset, or this address now serves another directory. "
-					: "The web UI shows this directory's review records to those who have its access link. "}
-				Run <code>/security-review web</code> in opencode, or <code>ocsec web</code> in a terminal, and open the link once: this browser then opens the address by itself.
-			</p>
-		</div>
-	);
-}
 
 function NotBuilt({ name }: { name: string }) {
 	return (
@@ -39,18 +22,14 @@ function NotBuilt({ name }: { name: string }) {
 }
 
 function App() {
-	const state = useStore(access);
 	const route = useRoute();
-	const ok = state === "ok";
-	const meta = useResource<Meta>(ok ? "/api/meta" : null);
-	const runs = useResource<{ runs: RunSummary[] }>(ok && meta.data?.has_records ? "/api/runs" : null);
+	const meta = useResource<Meta>("/api/meta");
+	const runs = useResource<{ runs: RunSummary[] }>(meta.data?.has_records ? "/api/runs" : null);
 	const runList = runs.data?.runs ?? [];
 	const runId = route.run && runList.some((r) => r.id === route.run) ? route.run : (meta.data?.default_run ?? undefined);
-	const status = useResource<RunStatus>(ok && runId ? `/api/runs/${runId}/status` : null);
+	const status = useResource<RunStatus>(runId ? `/api/runs/${runId}/status` : null);
 
-	useEffect(() => {
-		if (ok) startStream();
-	}, [ok]);
+	useEffect(() => startStream(), []);
 
 	// Number keys switch views.
 	useEffect(() => {
@@ -68,7 +47,6 @@ function App() {
 		return () => removeEventListener("keydown", onKey);
 	}, []);
 
-	if (state !== "ok") return <Gate revoked={state === "revoked"} />;
 	const view = VIEWS.find((v) => v.slug === route.view)!;
 	let body;
 	if (meta.error && !meta.data) body = <Callout tone="error">The web UI could not read this directory's records: {meta.error.message}.</Callout>;
@@ -95,13 +73,3 @@ function App() {
 }
 
 void bootstrap().then(() => render(<App />, document.getElementById("app")!));
-
-// A new access link opened in a tab that shows the page already changes only the address's hash.
-addEventListener("hashchange", () => {
-	if (!/^#k=/.test(location.hash)) return;
-	void bootstrap().then(() => {
-		if (access.get() !== "ok") return;
-		dataVersion.set(dataVersion.get() + 1);
-		reconnect();
-	});
-});

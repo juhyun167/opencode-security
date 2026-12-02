@@ -220,7 +220,7 @@ export class Engine {
 	 * Start a run for the user's request in the front session. `sandbox`: "enforced", or the reason the
 	 * user accepted running without it. Returns the first message for the front agent.
 	 */
-	async startRun(input: { request: string; frontSessionId: string; sandbox: { enforced: true } | { enforced: false; reason: string }; upstream?: string }): Promise<{ run: RunRow; kickoff: string }> {
+	async startRun(input: { request: string; frontSessionId: string; sandbox: { enforced: true } | { enforced: false; reason: string }; upstream?: string; web?: string }): Promise<{ run: RunRow; kickoff: string }> {
 		const db = this.db;
 		const live = getLiveRun(db);
 		if (live)
@@ -238,7 +238,7 @@ export class Engine {
 		this.ensureRequestFile(run);
 		bindSession(db, { sessionId: input.frontSessionId, runId: run.id, role: "front" });
 		await this.enter(run);
-		return { run, kickoff: kickoffMessage(input.request, run.id, this.cwd) };
+		return { run, kickoff: kickoffMessage(input.request, run.id, this.cwd, input.web) };
 	}
 
 	/** Take up a live run: counters, the ticker, and the front session's sandbox. */

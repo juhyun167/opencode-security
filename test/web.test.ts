@@ -1,12 +1,13 @@
 // The web UI's server: which hosts it answers to, and access by the directory's key.
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { reachesThisMachine } from "../src/web/guard.ts";
-import { accessKey, accessLinks, linksFromElsewhere, linksText, networkAddresses, readAccessKey, readWebRecord, webKeyPath, writeWebRecord } from "../src/web/instance.ts";
+import { accessLinks, linksFromElsewhere, linksText, networkAddresses, readWebRecord, writeWebRecord } from "../src/web/instance.ts";
 import { WebServer } from "../src/web/server.ts";
+import { kickoffMessage } from "../src/prompts.ts";
 import { tempDb } from "./helpers.ts";
 
 const ASSETS = join(import.meta.dirname, "..", "dist", "web");
@@ -32,7 +33,7 @@ function call(port: number, path: string, opts: { method?: string; host?: string
 	});
 }
 
-test("the server answers to IP addresses of this machine only, and the link carries the directory's key", { skip: built }, async () => {
+test("the server answers to IP addresses of this machine only, and needs no key", { skip: built }, async () => {
 	const t = tempDb();
 	const server = new WebServer({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS, version: "test" });
 	const port = await server.start();
@@ -49,58 +50,33 @@ test("the server answers to IP addresses of this machine only, and the link carr
 		}
 		assert.equal((await call(port, "/api/ping", { headers: { origin: "http://evil.example" } })).status, 403);
 
+		// No key: the address is all a page needs, on this machine and from other hosts.
 		const links = server.accessLinks();
-		const key = /#k=(.+)$/.exec(links.local)![1]!;
-		assert.equal(key, readAccessKey(t.dir));
-		assert.equal(statSync(webKeyPath(t.dir)).mode & 0o777, 0o600);
-		assert.equal(links.local, `http://127.0.0.1:${port}/#k=${key}`);
-		assert.deepEqual(links.network, networkAddresses().map((a) => `http://${a}:${port}/#k=${key}`));
+		assert.equal(links.local, `http://127.0.0.1:${port}/`);
+		assert.deepEqual(links.network, networkAddresses().map((a) => `http://${a}:${port}/`));
 		assert.equal(linksText({ local: "L", network: ["N"] }), "L\nfrom another host: N");
-		// The key is the page's token, and the link is the same every time.
-		assert.equal((await call(port, "/api/runs", { headers: { authorization: `Bearer ${key}` } })).status, 200);
-		assert.equal((await call(port, "/api/runs")).status, 401);
-		assert.equal((await call(port, "/api/runs", { headers: { authorization: "Bearer wrong" } })).status, 401);
-		assert.deepEqual(server.accessLinks(), links);
-		assert.equal((await call(port, "/api/session", { method: "POST", body: "{}" })).status, 401, "one-time codes are gone");
+		assert.equal((await call(port, "/api/runs")).status, 200);
+		assert.equal((await call(port, "/api/meta")).json.has_records, true);
+		assert.equal((await call(port, "/api/runs", { headers: { origin: "http://evil.example" } })).status, 403, "other pages still cannot read the records");
+		assert.equal((await call(port, "/api/runs", { host: `evil.example:${port}` })).status, 421, "nor a name that points here (DNS rebinding)");
+		assert.equal((await call(port, "/api/runs", { method: "POST", body: "{}" })).status, 405, "the API is read-only");
+		assert.ok(!existsSync(join(t.dir, ".opencode-security", "web-key")), "no key file is written");
 	} finally {
 		await server.stop();
 		t.cleanup();
 	}
 });
 
-test("the key outlives the server, and a reset ends earlier access at once", { skip: built }, async () => {
+test("another process finds the server by its record, and is given the same addresses", { skip: built }, async () => {
 	const t = tempDb();
-	const first = new WebServer({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS, version: "test" });
-	let port = await first.start();
-	const key = /#k=(.+)$/.exec(first.accessLinks().local)![1]!;
-	await first.stop();
-	assert.equal(readAccessKey(t.dir), key, "stopping keeps the key");
 	const server = new WebServer({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS, version: "test" });
-	port = await server.start();
+	const port = await server.start();
 	try {
-		const auth = (k: string) => call(port, "/api/runs", { headers: { authorization: `Bearer ${k}` } });
-		assert.equal((await auth(key)).status, 200, "a browser signed in before the restart still has access");
-
-		// Another process (ocsec) reads the same key from the file: the record names a different live pid.
 		assert.equal(await linksFromElsewhere(t.dir), undefined, "this process's own server is not elsewhere");
 		const record = readWebRecord(t.dir)!;
-		assert.equal((record as unknown as Record<string, unknown>).key, undefined, "the record holds no secret");
 		writeWebRecord(t.dir, { ...record, pid: process.ppid });
-		assert.deepEqual((await linksFromElsewhere(t.dir))?.links, accessLinks(port, key));
+		assert.deepEqual((await linksFromElsewhere(t.dir))?.links, accessLinks(port));
 		writeWebRecord(t.dir, record);
-
-		// Reset in this process.
-		server.resetKey();
-		const second = readAccessKey(t.dir)!;
-		assert.notEqual(second, key);
-		assert.equal((await auth(key)).status, 401);
-		assert.equal((await auth(second)).status, 200);
-		// Reset by another process: the file changes, and the server follows.
-		await new Promise((r) => setTimeout(r, 20));
-		const third = accessKey(t.dir, { reset: true });
-		assert.equal((await auth(second)).status, 401);
-		assert.equal((await auth(third)).status, 200);
-		assert.equal(accessKey(t.dir), third, "asking again gives the stored key");
 	} finally {
 		await server.stop();
 		t.cleanup();
@@ -111,4 +87,10 @@ test("the sandbox counts this machine's network addresses as the web UI's", () =
 	for (const a of ["127.0.0.1", "localhost", "0.0.0.0", "::1", ...networkAddresses()]) assert.equal(reachesThisMachine(a), true, a);
 	assert.equal(reachesThisMachine("203.0.113.7"), false);
 	assert.equal(reachesThisMachine("example.com"), false);
+});
+
+test("the message that starts a run shows the web UI's addresses", () => {
+	const text = kickoffMessage("Review the API", 3, "/work/app", "Web UI (read-only): http://127.0.0.1:47312/\nfrom another host: http://192.168.0.5:47312/");
+	assert.match(text, /\[opencode-security\] Security review run #3 started in \/work\/app\.\nWeb UI \(read-only\): http:\/\/127\.0\.0\.1:47312\/\nfrom another host: http:\/\/192\.168\.0\.5:47312\/\nBegin scoping/);
+	assert.doesNotMatch(kickoffMessage("Review the API", 3, "/work/app"), /Web UI/);
 });

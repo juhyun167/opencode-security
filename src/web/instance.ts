@@ -1,9 +1,7 @@
 // One web UI per working directory (docs/web-ui/ARCHITECTURE.md §2): its port, the record of the process
 // that serves it (.opencode-security/web.json), and the check that keeps a second process in the
-// same directory from starting another one. The record holds no secret. Access is by the directory's
-// key (.opencode-security/web-key, readable by the user only): it is part of the access link and the
-// page's token, and it stays the same until it is reset, so a link and a signed-in browser keep working.
-import { createHash, randomBytes } from "node:crypto";
+// same directory from starting another one. There is no access key: the address is all a browser needs.
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -22,39 +20,6 @@ export interface WebRecord {
 	started_at: string;
 }
 
-export function webKeyPath(cwd: string): string {
-	return join(cwd, DATA_DIR, "web-key");
-}
-
-const KEY = /^[A-Za-z0-9_-]{40,}$/;
-
-/** The key stored for the directory, if there is a usable one. */
-export function readAccessKey(cwd: string): string | undefined {
-	try {
-		const key = readFileSync(webKeyPath(cwd), "utf8").trim();
-		return KEY.test(key) ? key : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** The directory's access key: the stored one, or a new one when there is none or `reset` asks for it. */
-export function accessKey(cwd: string, opts: { reset?: boolean } = {}): string {
-	const stored = opts.reset ? undefined : readAccessKey(cwd);
-	if (stored) return stored;
-	const key = randomBytes(32).toString("base64url");
-	const path = webKeyPath(cwd);
-	const dir = dirname(path);
-	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, ".gitignore"), "# opencode-security review records and artifacts\n*\n");
-	}
-	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${key}\n`, { mode: 0o600 });
-	renameSync(tmp, path);
-	return key;
-}
-
 /** Every address of this machine's interfaces, loopback included. */
 export function machineAddresses(): string[] {
 	return Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address));
@@ -65,18 +30,18 @@ export function networkAddresses(): string[] {
 	return Object.values(networkInterfaces()).flatMap((list) => (list ?? []).filter((a) => !a.internal && a.family === "IPv4").map((a) => a.address));
 }
 
-/** The access links of a key: on this machine, and from other hosts. */
+/** The addresses of the web UI: on this machine, and from other hosts. */
 export interface AccessLinks {
 	local: string;
 	network: string[];
 }
 
-export function accessLinks(port: number, key: string): AccessLinks {
-	return { local: `http://127.0.0.1:${port}/#k=${key}`, network: networkAddresses().map((a) => `http://${a}:${port}/#k=${key}`) };
+export function accessLinks(port: number): AccessLinks {
+	return { local: `http://127.0.0.1:${port}/`, network: networkAddresses().map((a) => `http://${a}:${port}/`) };
 }
 
-/** What to say under the links. */
-export const LINK_NOTE = "The link stays valid until the key is reset (web reset). A browser that opened it once opens the address without the #k part.";
+/** What to say under the addresses. */
+export const LINK_NOTE = "No key is needed: anyone who can reach this port can read the review records, so use it on trusted networks only.";
 
 /** The links as shown to the user. */
 export function linksText(links: AccessLinks): string {
@@ -195,9 +160,8 @@ export function webUiPort(cwd: string): number | undefined {
 
 const portCache = new Map<string, { mtime: number; port: number | undefined }>();
 
-/** The access links of the server another process runs for this directory; the key is read from its file. */
+/** The addresses of the server another process runs for this directory. */
 export async function linksFromElsewhere(cwd: string): Promise<{ pid: number; port: number; links: AccessLinks } | undefined> {
 	const r = await servedElsewhere(cwd);
-	const key = r ? readAccessKey(cwd) : undefined;
-	return r && key ? { pid: r.pid, port: r.port, links: accessLinks(r.port, key) } : undefined;
+	return r ? { pid: r.pid, port: r.port, links: accessLinks(r.port) } : undefined;
 }

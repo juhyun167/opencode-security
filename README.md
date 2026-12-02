@@ -75,7 +75,7 @@ ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세
 | `ocsec delete <run 번호>` | 끝난 run을 확인을 거쳐 삭제합니다. |
 | `ocsec report` | 완료한 run들의 finding을 모아 `./security-review.md`를 작성합니다. |
 | `ocsec status`, `ocsec runs` | run의 상태나 이 디렉토리의 run 목록을 보여 줍니다. |
-| `ocsec web [reset]` | 점검 기록을 볼 수 있는 읽기 전용 웹 UI의 접속 링크를 출력합니다. 실행 중인 웹 UI가 없으면 직접 시작합니다. `reset`은 접속 키를 재발급합니다. |
+| `ocsec web` | 점검 기록을 볼 수 있는 읽기 전용 웹 UI의 주소를 출력합니다. 실행 중인 웹 UI가 없으면 직접 시작합니다. |
 
 `Ctrl-C`로 래퍼를 끝내면 run은 일시 정지 상태로 남고, `ocsec resume`으로 이어갈 수 있습니다.
 
@@ -92,17 +92,16 @@ ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세
 run을 시작하거나 재개하면 점검 기록을 보여 주는 읽기 전용 웹 UI가 함께 시작됩니다.
 
 - **주소:** 디렉토리마다 포트가 고정됩니다(47100~47899 범위). TUI의 상태 줄에 `web :<포트>`로 표시됩니다.
-- **접속 링크:** `http://<IP>:<포트>/#k=<키>` 형태이며 만료되지 않습니다. run이 시작될 때 한 번 표시되고(`ocsec review`에서는 터미널 출력, TUI에서는 알림), 이후에는 `/security-review web`, TUI 제어판의 "Web UI" 항목, `ocsec web`으로 다시 볼 수 있습니다.
-- **한 번 연 브라우저:** 키를 브라우저에 저장하므로, 다음부터는 `http://<IP>:<포트>`만으로 열립니다. opencode를 다시 시작해도 유지됩니다. 주소(IP)가 다르면 브라우저가 별개의 사이트로 취급하므로 주소마다 한 번씩 링크로 열어야 합니다.
-- **키 재발급:** 링크가 유출되었으면 `/security-review web reset`이나 `ocsec web reset`으로 키를 바꿉니다. 이전 링크와 이미 접속한 브라우저는 즉시 접근 권한을 잃습니다. 키는 `.opencode-security/web-key`(소유자만 읽기)에 저장됩니다.
-- **다른 호스트에서 접속:** 웹 UI는 모든 네트워크 인터페이스에서 수신하며, 이 컴퓨터의 네트워크 주소로 된 링크도 함께 출력됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다. 통신은 암호화되지 않으므로 신뢰할 수 있는 네트워크에서만 사용해야 합니다.
+- **접속:** 접속 키 없이 `http://<IP>:<포트>/`로 엽니다. 주소는 run을 시작할 때 "Security review run #n started" 바로 아래에 표시됩니다. `ocsec review`에서는 터미널에도 출력됩니다. 이후에는 `/security-review web`, TUI 제어판의 "Web UI" 항목, `ocsec web`으로 다시 볼 수 있습니다.
+- **다른 호스트에서 접속:** 웹 UI는 모든 네트워크 인터페이스(`0.0.0.0`)에서 수신하며, 이 컴퓨터의 네트워크 주소도 함께 표시됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다.
+- **주의:** 포트에 닿을 수 있는 사람은 누구나 점검 기록을 읽을 수 있습니다. 기록에는 토큰이나 계정 같은 값이 포함될 수 있고 통신도 암호화되지 않으므로, 신뢰할 수 있는 네트워크에서만 사용해야 합니다. 쓸 일이 없으면 `/security-review web stop`으로 끕니다.
 - **종료:** 웹 UI는 opencode 프로세스와 함께 끝납니다. `ocsec review`로 실행한 run이 끝난 뒤에 기록을 보려면 `ocsec web`을 실행합니다.
 
 TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 
-- `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `status`, `report`, `web [reset | stop]`입니다.
+- `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `status`, `report`, `web [stop]`입니다.
 - 제어판은 `ctrl+]`로 엽니다. 명령 팔레트(`ctrl+p`)의 "Security review: control panel" 항목으로도 열 수 있습니다. 키는 설정의 `panelShortcut`으로 바꿀 수 있고, 프롬프트 아래 상태 줄에 함께 표시됩니다.
-- 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 링크, 일시 정지·재개·중지를 다룹니다.
+- 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 주소, 일시 정지·재개·중지를 다룹니다.
 - 범위 확인과 규칙 승인은 대화상자로 표시되며, 표시된 키(`1`, `2`, `y`, `n` 등)로 답합니다. `esc`로 닫은 요청은 제어판에서 다시 열 수 있습니다.
 - 프롬프트 아래에 run의 상태가 한 줄로 표시됩니다.
 

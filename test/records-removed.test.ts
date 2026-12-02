@@ -10,7 +10,7 @@ import { DbHandle, openDb } from "../src/core/db.ts";
 import { dataDir, dbPathOf } from "../src/core/paths.ts";
 import { createRun, defineRun, setRunStatus } from "../src/core/store.ts";
 import { Engine, type EngineHost } from "../src/engine/engine.ts";
-import { readAccessKey, readWebRecord } from "../src/web/instance.ts";
+import { readWebRecord } from "../src/web/instance.ts";
 import { WebServer } from "../src/web/server.ts";
 import { confirm, tempDir } from "./helpers.ts";
 
@@ -111,9 +111,9 @@ test("the engine forgets the runs of removed records and starts nothing for them
 	}
 });
 
-function call(port: number, path: string, key?: string): Promise<{ status: number; json: any }> {
+function call(port: number, path: string): Promise<{ status: number; json: any }> {
 	return new Promise((resolve, reject) => {
-		const req = request({ host: "127.0.0.1", port, path, headers: { host: `127.0.0.1:${port}`, ...(key ? { authorization: `Bearer ${key}` } : {}) } }, (res) => {
+		const req = request({ host: "127.0.0.1", port, path, headers: { host: `127.0.0.1:${port}` } }, (res) => {
 			let body = "";
 			res.on("data", (d) => (body += d));
 			res.on("end", () => resolve({ status: res.statusCode ?? 0, json: body ? JSON.parse(body) : undefined }));
@@ -132,21 +132,19 @@ test("the web UI reads the new database after the records were removed, and writ
 	const server = new WebServer({ cwd: t.dir, dbPath: path, assetsDir: ASSETS, version: "test", pollMs: 50 });
 	const port = await server.start();
 	try {
-		let key = readAccessKey(t.dir)!;
-		assert.equal((await call(port, "/api/meta", key)).json.default_run, old.id);
+		assert.equal((await call(port, "/api/meta")).json.default_run, old.id);
 
 		writer.close();
 		rmSync(dataDir(t.dir), { recursive: true, force: true });
 		await sleep(200);
 		assert.equal(readWebRecord(t.dir)?.port, port, "the record is written again, so the sandbox and other processes find the server");
-		key = readAccessKey(t.dir)!;
-		assert.equal((await call(port, "/api/meta", key)).json.has_records, false, "the removed records are not shown");
+		assert.equal((await call(port, "/api/meta")).json.has_records, false, "the removed records are not shown");
 
 		const fresh = openDb(path);
 		createRun(fresh, { request: "new", sessionId: "s" });
 		fresh.close();
 		await sleep(200);
-		const meta = (await call(port, "/api/meta", key)).json;
+		const meta = (await call(port, "/api/meta")).json;
 		assert.equal(meta.has_records, true);
 		assert.equal(meta.live_run, 1, "the run of the new database is shown");
 	} finally {

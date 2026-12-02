@@ -1,8 +1,9 @@
 // The web UI server of one working directory (docs/web-ui/ARCHITECTURE.md). It runs inside the opencode
 // process (or ocsec's, for "ocsec web"), listens on 0.0.0.0, reads the review database through its own read-only
-// connection, and serves the page from files built into dist/web. Every API call needs the
-// directory's access key, which the link from /security-review web (or ocsec web) carries.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// connection, and serves the page from files built into dist/web. There is no access key: whoever
+// reaches the port can read the records. Only an IP address of this machine is served as the host
+// (DNS rebinding), and API calls from other pages are refused.
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -10,11 +11,9 @@ import { join, normalize } from "node:path";
 import { type Db, DbHandle } from "../core/db.ts";
 import * as api from "./api.ts";
 import { ApiError } from "./api.ts";
-import { accessKey, type AccessLinks, accessLinks, candidatePorts, machineAddresses, readAccessKey, readWebRecord, removeWebRecord, type WebRecord, webKeyPath, writeWebRecord } from "./instance.ts";
+import { type AccessLinks, accessLinks, candidatePorts, machineAddresses, readWebRecord, removeWebRecord, type WebRecord, writeWebRecord } from "./instance.ts";
 
 export const MAX_STREAMS = 8;
-const AUTH_FAILURE_LIMIT = 10;
-const AUTH_WINDOW_MS = 60_000;
 const HEARTBEAT_MS = 15_000;
 
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -57,12 +56,6 @@ export function loadAssets(dir: string): Map<string, Asset> {
 	return out;
 }
 
-function sameSecret(given: string, expected: string): boolean {
-	const a = Buffer.from(given);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
-}
-
 /** The database's change counter as this connection sees it: other connections' commits move it. */
 function dataVersion(db: Db): number {
 	return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
@@ -73,11 +66,6 @@ export class WebServer {
 	readonly cwd: string;
 	private readonly opts: WebServerOptions;
 	private readonly assets: Map<string, Asset>;
-	/** The directory's access key, read again when its file changes (another process may reset it). */
-	private token = "";
-	private tokenStamp = -1;
-	private failures: number[] = [];
-	private blockedUntil = 0;
 	private server: Server | undefined;
 	private sockets = new Set<Socket>();
 	private streams = new Set<ServerResponse>();
@@ -136,7 +124,6 @@ export class WebServer {
 		this.port = (server.address() as { port: number }).port;
 		this.record = { pid: process.pid, port: this.port, instance: this.instance, started_at: new Date().toISOString() };
 		writeWebRecord(this.cwd, this.record);
-		this.key();
 		this.poll();
 		this.poller = setInterval(() => this.poll(), this.opts.pollMs ?? 500);
 		this.poller.unref();
@@ -145,43 +132,13 @@ export class WebServer {
 		return this.port;
 	}
 
-	/** The key in force. A changed key file takes effect at once: pages with the old key are told and lose access. */
-	private key(): string {
-		let stamp = 0;
-		try {
-			stamp = statSync(webKeyPath(this.cwd)).mtimeMs;
-		} catch {
-			// no file: one is written below
-		}
-		if (stamp === this.tokenStamp && this.token) return this.token;
-		const next = readAccessKey(this.cwd) ?? accessKey(this.cwd);
-		if (this.token && next !== this.token) {
-			this.broadcast(`event: bye\ndata: ${JSON.stringify({ reason: "the access key was reset; open the new link" })}\n\n`);
-			for (const s of this.streams) s.end();
-			this.streams.clear();
-		}
-		this.token = next;
-		try {
-			this.tokenStamp = statSync(webKeyPath(this.cwd)).mtimeMs;
-		} catch {
-			this.tokenStamp = -1;
-		}
-		return next;
-	}
-
-	/** Replace the key: every link given out and every signed-in browser loses access. */
-	resetKey(): void {
-		accessKey(this.cwd, { reset: true });
-		this.key();
-	}
-
 	origin(): string {
 		return `http://127.0.0.1:${this.port}`;
 	}
 
-	/** The access links: for this machine, and for other hosts by each network address. */
+	/** The addresses: for this machine, and for other hosts by each network address. */
 	accessLinks(): AccessLinks {
-		return accessLinks(this.port, this.key());
+		return accessLinks(this.port);
 	}
 
 	/**
@@ -237,7 +194,6 @@ export class WebServer {
 	}
 
 	private poll(): void {
-		this.key();
 		this.ensureRecord();
 		const db = this.database();
 		let now = "none";
@@ -270,19 +226,6 @@ export class WebServer {
 
 	private fail(res: ServerResponse, status: number, code: string, message: string): void {
 		this.send(res, status, { error: { code, message } });
-	}
-
-	private authFailure(): void {
-		const now = Date.now();
-		this.failures = this.failures.filter((t) => t > now - AUTH_WINDOW_MS);
-		this.failures.push(now);
-		if (this.failures.length > AUTH_FAILURE_LIMIT) this.blockedUntil = now + AUTH_WINDOW_MS;
-	}
-
-	private authorized(req: IncomingMessage): boolean {
-		const header = req.headers.authorization ?? "";
-		const m = /^Bearer (\S+)$/.exec(header);
-		return !!m && sameSecret(m[1]!, this.key());
 	}
 
 	private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -318,11 +261,6 @@ export class WebServer {
 		if (origin !== undefined && origin !== url.origin) return this.fail(res, 403, "wrong_origin", "requests from other pages are refused");
 		const path = url.pathname;
 		if (path === "/api/ping" && req.method === "GET") return this.send(res, 200, { instance: this.instance });
-		if (Date.now() < this.blockedUntil) return this.fail(res, 429, "too_many_attempts", "too many failed attempts; wait a minute");
-		if (!this.authorized(req)) {
-			this.authFailure();
-			return this.fail(res, 401, "unauthorized", "this page has no access; open the link from /security-review web (or ocsec web)");
-		}
 		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI is read-only");
 		if (path === "/api/events") return this.openStream(req, res);
 		const db = this.database();
