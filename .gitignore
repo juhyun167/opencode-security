@@ -1,0 +1,26 @@
+# dependencies and build output
+node_modules/
+/dist/
+*.tsbuildinfo
+
+# design notes, kept locally only
+/docs/
+
+# review records, reports and local plugin links
+.opencode-security/
+.opencode/
+/security-review.md
+*.db
+*.db-*
+*.log
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+
+# e2e (python) and editor leftovers
+__pycache__/
+*.pyc
+.DS_Store

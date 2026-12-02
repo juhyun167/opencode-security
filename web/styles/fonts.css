@@ -1,0 +1,44 @@
+/* Bundled fonts (DESIGN.md §3.1). Licenses: /licenses/. */
+@font-face {
+	font-family: "Instrument Sans";
+	src: url("../assets/fonts/InstrumentSans.woff2") format("woff2");
+	font-weight: 400 700;
+	font-stretch: 75% 100%;
+	font-display: swap;
+}
+/* Titles (DESIGN.md §3.1): Latin subset, OFL without a reserved name. */
+@font-face {
+	font-family: "Schibsted Grotesk";
+	src: url("../assets/fonts/SchibstedGrotesk.woff2") format("woff2");
+	font-weight: 400 900;
+	font-display: swap;
+}
+/* Code and commands (DESIGN.md §3.1): the Latin subset of Roboto Mono, with its weight axis. */
+@font-face {
+	font-family: "Roboto Mono";
+	src: url("../assets/fonts/RobotoMono.woff2") format("woff2-variations");
+	font-weight: 100 700;
+	font-display: swap;
+}
+/* Name labels (DESIGN.md §3.1): the work directory, tool names, CWE numbers. */
+@font-face {
+	font-family: "Departure Mono";
+	src: url("../assets/fonts/DepartureMono.woff2") format("woff2");
+	font-weight: 400;
+	font-display: swap;
+}
+/* Hangul only: Latin letters and digits come from the role's own face. */
+@font-face {
+	font-family: "Pretendard";
+	src: url("../assets/fonts/PretendardVariable.woff2") format("woff2-variations");
+	font-weight: 45 920;
+	font-display: swap;
+	unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7A3, U+D7B0-D7FF;
+}
+/* The logo's name only: OpenMono Bold (https://openmono.com), the Latin subset that opencode.ai serves. */
+@font-face {
+	font-family: "OpenMono";
+	src: url("../assets/fonts/OpenMono-Bold.woff2") format("woff2");
+	font-weight: 700;
+	font-display: swap;
+}

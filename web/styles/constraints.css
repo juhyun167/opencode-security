@@ -1,0 +1,411 @@
+/* The Constraints view (DESIGN.md §5.6): lists first, the opened refusal on the right as in Findings. */
+/* The rules and the refusals sit side by side only when both have room. */
+.kv {
+	container-type: inline-size;
+}
+@container (max-width: 880px) {
+	.kv .dash > .card {
+		grid-column: 1 / -1;
+	}
+}
+.kv__head {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-5);
+	margin-bottom: var(--space-6);
+}
+@media (min-width: 1180px) {
+	.kv--open {
+		--pane-w: calc((100vw - var(--nav-width) - 2 * var(--edge)) * 0.54);
+		padding-right: calc(var(--pane-w) + var(--space-5));
+	}
+	.kv--open .pane {
+		position: fixed;
+		top: calc(var(--topbar) + var(--banner-h, 0px) + var(--space-4));
+		right: var(--edge);
+		bottom: var(--space-4);
+		width: var(--pane-w);
+		max-height: none;
+	}
+	.kv--open .dash > .card {
+		grid-column: span 12;
+	}
+	.kv--open .kstate {
+		grid-template-columns: 1fr;
+		gap: var(--space-2);
+	}
+	.kv--open .kstate small {
+		display: none;
+	}
+}
+@media (max-width: 1179px) {
+	.kv--open .pane {
+		margin-top: var(--space-5);
+	}
+}
+
+/* What is enforced: three plain lines with a state dot. */
+.kstate {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-5);
+	max-width: 980px;
+}
+.kstate li {
+	display: grid;
+	grid-template-columns: 8px minmax(0, 1fr);
+	gap: 2px var(--space-3);
+	align-content: start;
+}
+.kstate i {
+	grid-row: 1;
+	width: 8px;
+	height: 8px;
+	margin-top: 8px;
+	border-radius: 50%;
+	background: var(--green);
+}
+.kstate--bad i {
+	background: var(--red);
+}
+.kstate--bad strong {
+	color: var(--red);
+}
+.kstate--quiet i {
+	background: var(--line-control);
+}
+.kstate strong {
+	font-weight: 600;
+}
+.kstate small {
+	grid-column: 2;
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+@media (max-width: 759px) {
+	.kstate {
+		grid-template-columns: 1fr;
+		gap: var(--space-3);
+	}
+}
+
+/* Rules, grouped in the order they decide. */
+.kexplain {
+	margin-top: var(--space-3);
+	padding: 10px var(--space-5);
+	border-top: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	background: var(--bg-sunken);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.kexplain b {
+	color: var(--text);
+	font-weight: 600;
+}
+.kgroup {
+	display: flex;
+	justify-content: space-between;
+	margin: 0;
+	padding: var(--space-3) var(--space-5) 4px;
+	color: var(--dim);
+	font: 500 12px / 18px var(--font-sans);
+	letter-spacing: 0;
+}
+.krules + .kgroup {
+	margin-top: 4px;
+	border-top: 1px solid var(--line);
+}
+.krules {
+	padding-bottom: var(--space-2);
+}
+.kcard > .krules:last-child {
+	padding-bottom: var(--space-3);
+}
+.krule {
+	display: grid;
+	grid-template-columns: 50px minmax(0, 1fr) max-content;
+	align-items: baseline;
+	gap: 0 var(--space-3);
+	padding: 7px var(--space-5);
+	transition: background-color var(--fast) var(--ease);
+}
+.krule + .krule {
+	box-shadow: inset 0 1px 0 var(--line);
+}
+.krule--hl {
+	background: var(--bg-hover);
+}
+.krule--none {
+	display: block;
+	color: var(--muted);
+}
+.keffect {
+	font-size: var(--fs-small);
+	font-weight: 600;
+}
+.keffect--allow {
+	color: var(--green);
+}
+.keffect--deny {
+	color: var(--red);
+}
+.ktext {
+	min-width: 0;
+	color: var(--muted);
+	line-height: 22px;
+	overflow-wrap: anywhere;
+}
+.ktext .mono,
+.kclose .mono {
+	color: var(--text);
+	font-size: 14.5px;
+}
+.kmeta {
+	grid-column: 2;
+	color: var(--dim);
+	font-size: var(--fs-label);
+	line-height: 18px;
+}
+.kmeta .pixel {
+	font-size: var(--fs-label);
+}
+.khits {
+	grid-row: 1;
+	grid-column: 3;
+	color: var(--dim);
+	font-size: var(--fs-small);
+	text-align: right;
+}
+.khits--some {
+	color: var(--red);
+	font-weight: 600;
+}
+.krule--off .keffect,
+.krule--off .ktext,
+.krule--off .ktext .mono {
+	color: var(--dim);
+}
+.krule--off .ktext .mono {
+	text-decoration: line-through;
+	text-decoration-color: var(--line-control);
+}
+.koff {
+	margin-left: var(--space-2);
+	padding: 0 6px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-1);
+	color: var(--muted);
+	font-size: var(--fs-label);
+	line-height: 18px;
+}
+.knew {
+	margin-left: var(--space-2);
+}
+
+/* Refused requests, newest first. */
+.kfilter {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	padding: var(--space-3) calc(var(--space-5) - var(--space-3));
+	border-bottom: 1px solid var(--line);
+}
+.krefs li + li .kref {
+	box-shadow: inset 0 1px 0 var(--line);
+}
+.kref {
+	display: grid;
+	grid-template-columns: 30px minmax(0, 1fr) max-content;
+	align-items: baseline;
+	gap: 0 var(--space-3);
+	padding: 8px var(--space-5);
+	color: inherit;
+	text-decoration: none;
+	transition: background-color var(--fast) var(--ease);
+}
+.kref:hover,
+.kref--hl {
+	background: var(--bg-hover);
+}
+.kref[aria-current="true"] {
+	background: var(--bg-raised);
+	box-shadow: inset 3px 0 0 var(--red) !important;
+}
+.kref:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}
+.kref__n {
+	color: var(--red);
+	font-size: var(--fs-small);
+	font-weight: 600;
+}
+.kref__what {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 14.5px;
+}
+.kref__when {
+	color: var(--muted);
+	font-size: var(--fs-small);
+}
+.kref__meta {
+	grid-column: 2 / 4;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 var(--space-3);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.kref__why {
+	color: var(--dim);
+}
+.kref__why b {
+	color: var(--muted);
+	font-weight: 500;
+}
+
+/* Advisories and versions. */
+.kadv,
+.kver {
+	gap: 0;
+}
+.kadv li {
+	display: grid;
+	grid-template-columns: 34px minmax(0, 1fr);
+	align-items: baseline;
+	gap: var(--space-3);
+	padding: 8px 0;
+}
+.kadv li + li,
+.kver li + li {
+	border-top: 1px solid var(--line);
+}
+.kadv__on {
+	color: var(--green);
+	font-size: var(--fs-small);
+	font-weight: 600;
+}
+.kadv__off,
+.kadv--off span:last-child {
+	color: var(--dim);
+	font-size: var(--fs-small);
+}
+.kadv--off span:last-child {
+	font-size: inherit;
+}
+.kver li {
+	display: grid;
+	grid-template-columns: 34px minmax(0, 1fr) max-content;
+	align-items: baseline;
+	gap: 2px var(--space-3);
+	padding: 8px 0;
+}
+.kver strong {
+	font-weight: 600;
+}
+.kver__when,
+.kver__more {
+	color: var(--muted);
+	font-size: var(--fs-small);
+}
+.kver__cur {
+	margin-left: var(--space-2);
+	color: var(--green);
+	font-size: var(--fs-small);
+	font-weight: 500;
+}
+.kver p {
+	grid-column: 2 / 4;
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.knotes summary {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-3);
+	padding: var(--space-4) var(--space-5);
+	color: var(--muted);
+	cursor: pointer;
+	list-style: none;
+}
+.knotes summary::-webkit-details-marker {
+	display: none;
+}
+.knotes summary::before {
+	content: "";
+	align-self: center;
+	width: 5px;
+	height: 5px;
+	border-right: 1.5px solid var(--muted);
+	border-bottom: 1.5px solid var(--muted);
+	transform: rotate(-45deg);
+	transition: transform var(--fast) var(--ease);
+}
+.knotes[open] summary::before {
+	transform: rotate(45deg);
+}
+.knotes summary b {
+	color: var(--text);
+	font-weight: 600;
+}
+.knotes ul {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 0 var(--space-5) var(--space-5);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.knotes li {
+	position: relative;
+	padding-left: var(--space-4);
+}
+.knotes li::before {
+	content: "";
+	position: absolute;
+	left: 2px;
+	top: 8px;
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--line-control);
+}
+
+/* The opened refusal. */
+.kpane__target {
+	font-size: 0.86em;
+}
+.kpane__tools .tool__line {
+	cursor: default;
+}
+.kpane__tools .tool__output {
+	display: block;
+	margin: 0 var(--space-3) var(--space-3);
+}
+.kclose li {
+	display: grid;
+	grid-template-columns: 50px minmax(0, 1fr) max-content;
+	align-items: baseline;
+	gap: var(--space-3);
+	padding: 8px 0;
+}
+.kclose li + li {
+	border-top: 1px solid var(--line);
+}
+.kclose__id {
+	color: var(--dim);
+	font-size: var(--fs-label);
+}
+.kclose__why {
+	color: var(--muted);
+	font-size: var(--fs-small);
+}

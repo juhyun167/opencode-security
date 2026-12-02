@@ -1,0 +1,164 @@
+# opencode-security
+
+opencode-security는 [opencode](https://github.com/anomalyco/opencode) v2.3.0에서 보안 점검을 진행하는 플러그인입니다. pi-security를 opencode로 옮긴 것이며, 설계는 [docs/DESIGN.md](docs/DESIGN.md)에 있습니다.
+
+점검을 요청하면 front agent가 사용자와 함께 점검 범위와 네트워크 접근 규칙을 정합니다. 그다음 planner가 라운드마다 새 세션으로 깨어나 작업(intent)을 만들고, worker를 최대 8개까지 동시에 실행하여 취약점(finding)을 찾고 검증합니다. 점검이 끝나면 근거가 포함된 보고서를 작성합니다.
+
+opencode는 `opencode run`과 `opencode`(TUI)로만 실행합니다. 플러그인은 opencode 프로세스 안에서 플러그인 API만 사용하며, opencode 서버의 엔드포인트를 직접 호출하지 않습니다.
+
+## 1. 요구 사항
+
+| 항목 | 조건 |
+|---|---|
+| 운영체제 | Linux (macOS는 검증하지 않았습니다) |
+| opencode | 2.3.0 |
+| Node.js | 22.19 이상 (샌드박스 호스트와 `ocsec`가 사용합니다) |
+| 샌드박스 도구 | `bubblewrap`, `socat`, `ripgrep` |
+
+## 2. 설치
+
+```bash
+cd /path/to/opencode-security
+npm install          # sandbox-runtime 패치(postinstall)를 포함합니다
+node scripts/build-web.mjs   # 웹 UI를 쓰려면 한 번 실행합니다
+npm run setup-browser        # worker의 브라우저 도구를 쓰려면 헤드리스 Chromium을 내려받습니다
+```
+
+점검할 디렉토리에 플러그인을 연결합니다.
+
+```bash
+mkdir -p <대상 디렉토리>/.opencode/plugins
+ln -s /path/to/opencode-security <대상 디렉토리>/.opencode/plugins/opencode-security
+```
+
+모든 디렉토리에서 플러그인을 사용하려면 전역 설정 디렉토리에 연결합니다.
+
+```bash
+mkdir -p ~/.config/opencode/plugins
+ln -s /path/to/opencode-security ~/.config/opencode/plugins/opencode-security
+```
+
+심볼릭 링크 대신 `~/.config/opencode/opencode.json`의 `plugins` 배열에 경로를 추가해도 됩니다.
+
+```json
+{
+  "plugins": ["/path/to/opencode-security"]
+}
+```
+
+전역으로 설치하면 모든 opencode 세션에 `security-*` 에이전트와 `/security-review` 명령이 등록됩니다. `.opencode-security/` 디렉토리는 run을 시작하거나 기록을 남길 때만 만들어집니다. 어느 방법이든 플러그인이 저장소를 직접 가리키므로, 저장소를 업데이트한 뒤에는 `npm install`과 `npm run build`만 다시 실행하면 됩니다.
+
+설치를 확인하려면 해당 디렉토리에서 `opencode plugin list`를 실행합니다. 목록에 `opencode-security`가 나타나면 플러그인이 로드된 것입니다.
+
+`bin/ocsec`를 `PATH`에 두면 터미널 래퍼를 `ocsec`로 실행할 수 있습니다.
+
+## 3. 사용법
+
+### 터미널 래퍼 (`opencode run`)
+
+```bash
+cd <대상 디렉토리>
+ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세요. 소스 코드는 이 디렉토리에 있습니다. localhost:9000 은 점검 범위 밖입니다."
+```
+
+1. **범위 확인:** front agent가 보여 주는 범위와 목표 초안을 번호로 승인하거나, 수정할 내용을 입력합니다.
+2. **점검 규칙 승인:** 제안된 네트워크 접근 규칙이 표시됩니다. `y`로 승인하기 전에는 어떤 네트워크 연결도 허용되지 않습니다.
+3. **점검 진행:** 상태 줄에 진행 상황이 나타납니다. 메시지를 입력하면 front agent가 받아서 planner에게 지시(hint)로 전달합니다. `/pause`, `/resume [메시지]`, `/stop`, `/status`를 입력할 수 있습니다.
+4. **보고서:** 모든 목표가 끝나면 `.opencode-security/runs/<run 번호>/report.md`가 작성됩니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `ocsec review [--no-sandbox] [--standalone] [-m 공급자/모델] <요청>` | 새 점검(run)을 시작합니다. |
+| `ocsec resume [메시지]` | 일시 정지했거나 opencode가 종료되어 멈춘 run을 이어서 진행합니다. |
+| `ocsec continue <메시지>` | 끝난 run을 다시 열고 추가 지시를 전달합니다. |
+| `ocsec pause`, `ocsec stop` | 진행 중인 run에 일시 정지나 중지를 요청합니다. 중지할 때에는 run을 보관할지 삭제할지 묻습니다. |
+| `ocsec delete <run 번호>` | 끝난 run을 확인을 거쳐 삭제합니다. |
+| `ocsec report` | 완료한 run들의 finding을 모아 `./security-review.md`를 작성합니다. |
+| `ocsec status`, `ocsec runs` | run의 상태나 이 디렉토리의 run 목록을 보여 줍니다. |
+| `ocsec web [reset]` | 점검 기록을 볼 수 있는 읽기 전용 웹 UI의 접속 링크를 출력합니다. 실행 중인 웹 UI가 없으면 직접 시작합니다. `reset`은 접속 키를 재발급합니다. |
+
+`Ctrl-C`로 래퍼를 끝내면 run은 일시 정지 상태로 남고, `ocsec resume`으로 이어갈 수 있습니다.
+
+### opencode TUI
+
+### 중지, 삭제, 오류 시 일시 정지
+
+- **중지:** `/security-review stop`(래퍼에서는 `/stop`)을 실행하면 세 가지 중에서 고릅니다: 부분 보고서를 남기고 보관, 중지하고 삭제, 취소. 삭제를 고르면 무엇이 지워지는지 보여 주고 한 번 더 확인합니다. 질문 없이 바로 지정하려면 `stop keep`이나 `stop delete`를 씁니다. 답할 수 있는 터미널이 연결되어 있지 않으면 보관으로 처리합니다.
+- **삭제:** 끝난 run은 `/security-review delete <번호>`, `ocsec delete <번호>`, 또는 TUI 제어판의 "Runs" 항목으로 삭제합니다. run의 기록(finding, fact, intent), 보고서와 산출물 디렉토리, planner와 worker의 opencode 세션이 지워집니다. 사용자와 대화한 세션은 지워지지 않습니다. 진행 중이거나 일시 정지된 run은 먼저 중지해야 합니다.
+- **오류 시 일시 정지:** planner나 worker의 모델 API 요청이 HTTP 오류(429, 502 등)로 실패하면 3회까지 재시도하고, 그래도 실패하면 run을 일시 정지하고 사유를 알려 줍니다. 재시도 사이의 대기는 최대 30초입니다. 문제가 해결된 뒤 `/security-review resume`(또는 `ocsec resume`)으로 이어서 진행합니다. 일시 정지되면 `ocsec review` 명령은 종료됩니다.
+
+### 웹 UI
+
+run을 시작하거나 재개하면 점검 기록을 보여 주는 읽기 전용 웹 UI가 함께 시작됩니다.
+
+- **주소:** 디렉토리마다 포트가 고정됩니다(47100~47899 범위). TUI의 상태 줄에 `web :<포트>`로 표시됩니다.
+- **접속 링크:** `http://<IP>:<포트>/#k=<키>` 형태이며 만료되지 않습니다. run이 시작될 때 한 번 표시되고(`ocsec review`에서는 터미널 출력, TUI에서는 알림), 이후에는 `/security-review web`, TUI 제어판의 "Web UI" 항목, `ocsec web`으로 다시 볼 수 있습니다.
+- **한 번 연 브라우저:** 키를 브라우저에 저장하므로, 다음부터는 `http://<IP>:<포트>`만으로 열립니다. opencode를 다시 시작해도 유지됩니다. 주소(IP)가 다르면 브라우저가 별개의 사이트로 취급하므로 주소마다 한 번씩 링크로 열어야 합니다.
+- **키 재발급:** 링크가 유출되었으면 `/security-review web reset`이나 `ocsec web reset`으로 키를 바꿉니다. 이전 링크와 이미 접속한 브라우저는 즉시 접근 권한을 잃습니다. 키는 `.opencode-security/web-key`(소유자만 읽기)에 저장됩니다.
+- **다른 호스트에서 접속:** 웹 UI는 모든 네트워크 인터페이스에서 수신하며, 이 컴퓨터의 네트워크 주소로 된 링크도 함께 출력됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다. 통신은 암호화되지 않으므로 신뢰할 수 있는 네트워크에서만 사용해야 합니다.
+- **종료:** 웹 UI는 opencode 프로세스와 함께 끝납니다. `ocsec review`로 실행한 run이 끝난 뒤에 기록을 보려면 `ocsec web`을 실행합니다.
+
+TUI에서는 모든 기능을 `/security-review` 하나로 사용합니다.
+
+- `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `status`, `report`, `web [reset | stop]`입니다.
+- 인자 없이 제어판을 열려면, `/security-review`를 입력할 때 나타나는 자동 완성 목록에서 "open the control panel" 항목을 선택합니다. 목록에는 같은 이름의 항목이 둘 표시됩니다: 하나는 제어판을 열고, 다른 하나는 인자를 입력하는 명령입니다. 명령 팔레트(`ctrl+p`)의 "Security review: control panel"로도 열 수 있습니다.
+- 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 링크, 일시 정지·재개·중지를 다룹니다.
+- 범위 확인과 규칙 승인은 대화상자로 표시되며, 표시된 키(`1`, `2`, `y`, `n` 등)로 답합니다. `esc`로 닫은 요청은 제어판에서 다시 열 수 있습니다.
+- 프롬프트 아래에 run의 상태가 한 줄로 표시됩니다.
+
+## 4. 점검 규칙
+
+- **허용한 연결만 통과합니다.** front agent와 worker의 모든 셸 명령은 샌드박스 안에서 실행되고, 허용 규칙에 해당하지 않는 연결은 차단됩니다. 허용 규칙과 차단 규칙에 모두 해당하면 차단됩니다.
+- **강제하지 않는 제한은 권고 사항입니다.** 요청 속도 같은 요구 사항은 에이전트에게 지시로만 전달됩니다.
+- **샌드박스 없이 진행하려면 명시해야 합니다.** 샌드박스를 쓸 수 없으면 run이 시작되지 않습니다. `--no-sandbox`를 붙이거나 설정에서 `"sandbox": false`로 두면 규칙이 지시로만 전달됩니다.
+- **브라우저는 규칙으로 허용해야 합니다.** `browser.use` 규칙을 승인한 run에서만 worker가 헤드리스 브라우저를 사용하며, 브라우저의 통신도 다른 규칙을 따릅니다. 사람이 직접 해야 하는 로그인(MFA, SSO)은 지원하지 않습니다.
+- **Ghidra는 규칙으로 허용해야 합니다.** `ghidra.use` 규칙을 승인한 run에서만 worker가 바이너리를 Ghidra로 정적 분석합니다. 이 기능은 이 컴퓨터에서 실행 중인 GhidraMCP 서버를 사용하며, 서버는 직접 실행해 두어야 합니다(예: `systemctl --user start ghidra-mcp-headless`). 서버는 샌드박스 밖에서 실행됩니다. worker는 프로그램을 읽고 이름, 주석, 타입을 붙일 수 있지만, 스크립트 실행과 삭제, 서버 프로젝트에 있는 다른 프로그램에 대한 접근은 거부됩니다.
+- **웹 도구는 샌드박스 밖에서 실행됩니다.** `webfetch`는 점검 대상, 규칙에 이름이 있는 호스트, 사설 주소에 대한 요청을 거부합니다.
+
+## 5. 결과와 저장 파일
+
+| 경로 | 내용 |
+|---|---|
+| `.opencode-security/runs/<run 번호>/report.md` | run 하나의 보고서입니다. |
+| `./security-review.md` | `ocsec report`가 작성하는 통합 보고서입니다. |
+| `.opencode-security/security.db` | 모든 run의 기록입니다. 이후의 run이 이전 run의 사실과 finding을 다시 활용합니다. |
+| `.opencode-security/plugin.log` | 플러그인이 남기는 진단 로그입니다. |
+
+점검 기록과 보고서에는 토큰이나 계정 같은 값이 그대로 포함될 수 있으므로, 외부에 공유할 때 주의해 주십시오.
+
+## 6. 설정
+
+설정 파일은 `~/.config/opencode/opencode-security.json`, `<프로젝트>/.opencode/opencode-security.json`, 환경 변수 `OPENCODE_SECURITY_CONFIG`로 지정한 파일의 순서로 읽으며, 나중에 읽은 값이 우선합니다.
+
+| 항목 | 기본값 | 설명 |
+|---|---|---|
+| `plannerModel`, `workerModel` | front 세션의 모델 | `"공급자/모델"` 또는 `"공급자/모델#variant"` 형식입니다. |
+| `plannerThinking`, `workerThinking` | 모델의 값을 유지 | thinking 수준입니다. 해당 모델의 variant 이름(예: `"high"`)을 적으며, 모델에 붙인 `#variant`보다 우선합니다. |
+| `reportModel` | front 세션의 모델 | 통합 보고서를 작성할 모델입니다. |
+| `maxWorkers` | `8` | 동시에 실행할 worker의 수(1~8)입니다. |
+| `workerTimeoutMinutes` | `30` | worker 하나의 제한 시간입니다. |
+| `plannerTimeoutMinutes` | `15` | planner 라운드 하나의 제한 시간입니다. |
+| `workerWebTools` | `true` | worker에게 `websearch`와 `webfetch`를 줄지 정합니다. |
+| `sandbox` | `true` | `false`이면 샌드박스 없이 run을 시작합니다. |
+| `outputLanguage` | `"auto"` | 기록과 보고서를 작성할 언어입니다. |
+| `pauseOnProviderError` | `true` | planner나 worker의 모델 API 요청이 실패하면 3회까지 재시도한 뒤 run을 일시 정지합니다. `false`이면 실패한 worker의 처리를 planner에게 맡깁니다. |
+| `ghidraServer` | 자동 탐색 | GhidraMCP 서버의 소켓 경로 또는 `http://` URL입니다. 생략하면 `$XDG_RUNTIME_DIR/ghidra-mcp/`의 소켓을 사용합니다. |
+| `ghidraCallTimeoutSeconds` | `300` | worker의 Ghidra 호출 하나의 제한 시간(초)입니다. |
+
+모델과 thinking 수준은 run을 시작하거나 재개할 때 opencode의 모델 목록과 대조합니다. 모델이 없거나 그 모델에 없는 thinking 수준을 지정했으면 run을 시작하지 않고, 사용할 수 있는 값을 알려 줍니다. 그 밖의 항목에 잘못된 값이 있으면 기본값으로 진행하면서 어떤 항목이 무시되었는지 알려 줍니다.
+
+thinking 수준을 생략한 경우에는 다음 값이 적용됩니다.
+
+- 모델도 생략했으면 front 세션의 모델과 thinking 수준을 그대로 사용합니다.
+- 모델을 `#variant` 없이 지정했으면 그 모델의 기본 수준을 사용합니다.
+
+## 7. 개발
+
+```bash
+npm run typecheck
+npm test                                   # 샌드박스 테스트는 bubblewrap, socat, curl이 필요합니다
+sh e2e/setup.sh /tmp/ocsec-e2e/t1          # 점검 대상(노트 API)과 작업 디렉토리 준비
+node e2e/pause-resume.mjs /tmp/ocsec-e2e/t1      # 실제 모델을 호출하는 종단 간 확인
+node e2e/interrupt-resume.mjs /tmp/ocsec-e2e/t1
+python3 e2e/tui.py <디렉토리> <steps.json> --standalone   # TUI를 의사 터미널로 구동합니다(pyte 필요)
+```

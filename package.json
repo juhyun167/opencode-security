@@ -1,0 +1,40 @@
+{
+  "name": "opencode-security",
+  "version": "0.1.0",
+  "description": "opencode plugin for authorized security reviews: stateless planner rounds, parallel workers, review record graph, sandboxed commands",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./src/plugin/server.ts",
+    "./server": "./src/plugin/server.ts",
+    "./tui": "./src/tui/plugin.tsx"
+  },
+  "bin": {
+    "ocsec": "./bin/ocsec"
+  },
+  "scripts": {
+    "build": "npm run build:web",
+    "build:web": "node scripts/build-web.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --no-warnings --test test/*.test.ts",
+    "postinstall": "node scripts/patch-srt.mjs",
+    "patch-srt": "node scripts/patch-srt.mjs",
+    "setup-browser": "node scripts/setup-browser.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
+    "@playwright/cli": "^0.1.25",
+    "zod": "3.25.76",
+    "zod-to-json-schema": "^3.24.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.25.12",
+    "preact": "10.29.8",
+    "typescript": "5.9.3"
+  }
+}

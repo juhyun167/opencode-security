@@ -1,0 +1,4 @@
+#!/bin/sh
+# ocsec: terminal wrapper of opencode-security (needs Node 22.19 or newer).
+dir=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+exec node --no-warnings "$dir/src/cli/ocsec.ts" "$@"

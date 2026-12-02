@@ -1,0 +1,408 @@
+/* The Findings view (DESIGN.md §5.3). */
+.findings__head {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-6);
+	margin-bottom: var(--space-6);
+}
+
+/* Distribution bar: the bar is drawn to scale, the legend below is what the keyboard reaches. */
+.dist {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	max-width: 880px;
+}
+.dist__bar {
+	display: flex;
+	gap: 2px;
+	height: 10px;
+}
+.dist__seg {
+	flex: var(--n) 1 0;
+	min-width: 6px;
+	padding: 0;
+	border: 0;
+	border-radius: 2px;
+	cursor: pointer;
+	transition: opacity var(--fast) var(--ease), filter var(--fast) var(--ease), flex-grow 0.4s var(--ease);
+}
+.dist__seg:hover {
+	filter: brightness(1.15);
+}
+.dist__seg.dist__seg--zero {
+	flex: 0 0 6px;
+	background: var(--line);
+	cursor: default;
+}
+.dist__seg--critical {
+	background: var(--red);
+}
+.dist__seg--high {
+	background: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+}
+.dist__seg--medium {
+	background: var(--yellow);
+}
+.dist__seg--low {
+	background: var(--muted);
+}
+.dist__seg--info {
+	background: var(--line-strong);
+}
+.dist--filtered .dist__seg:not(.dist__seg--on) {
+	opacity: 0.3;
+}
+.dist__legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-2);
+}
+.dist__key {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 6px;
+	height: 28px;
+	padding: 4px var(--space-2);
+	border: 1px solid transparent;
+	border-radius: var(--radius-2);
+	background: none;
+	color: var(--muted);
+	cursor: pointer;
+	transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.dist__key strong {
+	color: var(--text);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+.dist__key:hover {
+	background: var(--bg-raised);
+	color: var(--text);
+}
+.dist__key:disabled {
+	cursor: default;
+	background: none;
+	color: var(--dim);
+}
+.dist__key:disabled strong {
+	color: var(--dim);
+}
+.dist__key[aria-pressed="true"] {
+	border-color: var(--line-control);
+	background: var(--bg-raised);
+	color: var(--text);
+}
+
+.filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3) var(--space-5);
+}
+.filters__end {
+	display: flex;
+	gap: var(--space-2);
+	margin-left: auto;
+}
+
+/* List and detail side by side. */
+.findings__body {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-5);
+	align-items: start;
+}
+/*
+ * An opened finding takes the right side of the window from the top bar to the bottom edge,
+ * whatever the scroll position; the statement, filters, and list move to the left of it.
+ */
+@media (min-width: 1180px) {
+	.findings--open {
+		--pane-w: calc((100vw - var(--nav-width) - 2 * var(--edge)) * 0.54);
+		padding-right: calc(var(--pane-w) + var(--space-5));
+	}
+	.findings--open .pane {
+		position: fixed;
+		top: calc(var(--topbar) + var(--banner-h, 0px) + var(--space-4));
+		right: var(--edge);
+		bottom: var(--space-4);
+		width: var(--pane-w);
+		max-height: none;
+	}
+}
+.flist {
+	border-top: 1px solid var(--line);
+}
+.frow {
+	position: relative;
+	display: grid;
+	grid-template-columns: 80px minmax(0, 1fr) auto;
+	gap: var(--space-1) var(--space-3);
+	padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+	border-bottom: 1px solid var(--line);
+	cursor: pointer;
+	transition: background-color var(--fast) var(--ease);
+}
+.frow:hover {
+	background: var(--bg-hover);
+}
+.frow:focus-visible {
+	outline-offset: -2px;
+}
+.frow[aria-selected="true"] {
+	background: var(--bg-raised);
+	border-radius: var(--radius-3);
+	border-bottom-color: transparent;
+}
+.frow[aria-selected="true"]::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 10px;
+	bottom: 10px;
+	width: 3px;
+	border-radius: 2px;
+	background: var(--bar);
+}
+.frow--changed {
+	animation: changed 1.2s var(--ease);
+}
+@keyframes changed {
+	from {
+		background: var(--tint-accent);
+	}
+}
+.frow__sev {
+	grid-row: 1 / span 2;
+	padding-top: 1px;
+}
+.frow__title {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+/* Not opened yet in this browser (DESIGN.md §5.3): a quiet pill after the title. */
+.frow__new {
+	display: inline-block;
+	margin-left: var(--space-2);
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--tint-accent);
+	color: var(--accent);
+	font-size: 12px;
+	line-height: 18px;
+	font-weight: 600;
+	letter-spacing: 0.3px;
+	vertical-align: 2px;
+}
+.frow__id {
+	color: var(--dim);
+	font-size: var(--fs-small);
+}
+.frow__meta {
+	grid-column: 2 / span 2;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px var(--space-4);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.frow__where {
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--font-mono);
+	font-size: var(--fs-small);
+	font-variant-ligatures: none;
+	color: var(--muted);
+}
+.frow--aside .frow__title {
+	color: var(--muted);
+}
+.findings__body--open .frow {
+	grid-template-columns: 80px minmax(0, 1fr) auto;
+}
+.flist__note {
+	padding: var(--space-4) 0;
+	color: var(--muted);
+}
+
+/* Detail pane. */
+.pane {
+	overflow: auto;
+	border-radius: var(--radius-5);
+	background: var(--bg-surface);
+	animation: pane-in var(--pane) var(--ease);
+	overscroll-behavior: contain;
+}
+@keyframes pane-in {
+	from {
+		opacity: 0;
+		transform: translateX(16px);
+	}
+}
+.pane__bar {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+	background: var(--bg-surface);
+	border-bottom: 1px solid var(--line);
+	box-shadow: inset 3px 0 0 var(--bar, var(--line));
+	color: var(--muted);
+	font-size: var(--fs-small);
+}
+.pane__bar .num {
+	margin-right: auto;
+}
+.pane__back {
+	display: none;
+}
+.pane__body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-7);
+	padding: var(--space-5) var(--space-5) var(--space-7);
+}
+.pane__title {
+	font-family: var(--font-display);
+	font-size: var(--fs-title);
+	line-height: var(--lh-title);
+	font-weight: var(--fw-title);
+	letter-spacing: -0.015em;
+	overflow-wrap: anywhere;
+}
+/* Focus moves here when a finding opens; the heading is not a control. */
+.pane__title:focus-visible {
+	outline: none;
+}
+.pane__class {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-4);
+	margin-top: var(--space-3);
+	color: var(--muted);
+}
+.pane__note {
+	margin-bottom: calc(var(--space-7) * -0.5);
+}
+.facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: var(--space-2) var(--space-5);
+}
+.facts dt {
+	color: var(--muted);
+}
+.facts dd {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	overflow-wrap: anywhere;
+}
+.section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+.section__title {
+	font-family: var(--font-display);
+	font-size: var(--fs-section);
+	line-height: var(--lh-section);
+	font-weight: var(--fw-section);
+	letter-spacing: -0.01em;
+	color: var(--text);
+}
+.section__empty {
+	color: var(--dim);
+}
+.pane__foot {
+	padding-top: var(--space-4);
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.pane--placeholder {
+	display: grid;
+	place-items: center;
+	min-height: 240px;
+	color: var(--muted);
+	animation: none;
+}
+.pane__skeleton {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding: var(--space-6) var(--space-5);
+}
+
+/* Narrower: the pane opens over the list from the right. */
+@media (max-width: 1179px) {
+	.pane {
+		position: fixed;
+		top: calc(var(--topbar) + var(--banner-h, 0px) + var(--space-2));
+		right: var(--space-4);
+		bottom: var(--space-4);
+		z-index: 10;
+		width: min(520px, calc(100vw - var(--nav-width) - var(--space-6)));
+		max-height: none;
+		border: 1px solid var(--line-strong);
+		box-shadow: var(--shadow-float);
+	}
+}
+/* Narrow: the detail takes the screen; Back returns to the list. */
+@media (max-width: 759px) {
+	.pane {
+		inset: 0;
+		width: auto;
+		border: 0;
+		border-radius: 0;
+		z-index: 30;
+	}
+	.pane__back {
+		display: inline-flex;
+	}
+	.pane__body {
+		padding: var(--space-5) var(--space-4) var(--space-7);
+	}
+	.input {
+		width: 100%;
+	}
+	.facts {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2px;
+	}
+	.facts dd + dt {
+		margin-top: var(--space-3);
+	}
+	.filters .field {
+		flex: 1 1 100%;
+	}
+	.frow {
+		grid-template-columns: minmax(0, 1fr) auto;
+		padding-left: var(--space-3);
+	}
+	.frow__sev {
+		grid-row: auto;
+		grid-column: 1 / span 2;
+	}
+	.frow__meta {
+		grid-column: 1 / span 2;
+	}
+}
+/* Paths and URLs break anywhere rather than at their hyphens and slashes only. */
+.facts .mono {
+	word-break: break-all;
+}
+.pane__title {
+	text-wrap: balance;
+}

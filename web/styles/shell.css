@@ -1,0 +1,276 @@
+/* Frame of every view: navigation, top bar, view area (DESIGN.md §5.1). */
+.shell {
+	display: grid;
+	grid-template-columns: var(--nav-width) minmax(0, 1fr);
+	min-height: 100vh;
+}
+.nav {
+	position: sticky;
+	top: 0;
+	height: 100vh;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-6);
+	padding: var(--space-5) var(--space-4) var(--space-4);
+	background: var(--bg-sunken);
+	border-right: 1px solid var(--line);
+}
+/* The logo starts where the views' names start, on the centre line of the top bar. */
+.nav__logo {
+	display: flex;
+	align-items: center;
+	height: var(--topbar);
+	margin-top: calc(-1 * var(--space-5));
+	padding: 0 var(--space-3);
+	border-radius: var(--radius-3);
+}
+.nav__list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.nav-item {
+	position: relative;
+	display: grid;
+	grid-template-columns: 20px 1fr auto;
+	align-items: center;
+	gap: var(--space-2);
+	height: 40px;
+	padding: 0 var(--space-2) 0 var(--space-3);
+	border-radius: var(--radius-3);
+	color: var(--muted);
+	transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.nav-item:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+.nav-item__key {
+	color: var(--dim);
+	font-size: var(--fs-small);
+	font-variant-numeric: tabular-nums;
+}
+/* The current view: a neutral fill, as in the reference docs; colour is kept for live state. */
+.nav-item[aria-current="page"] {
+	color: var(--text);
+	font-weight: 500;
+	background: var(--bg-selected);
+}
+.nav-item__count {
+	min-width: 20px;
+	padding: 0 6px;
+	border-radius: var(--radius-1);
+	background: var(--bg-raised);
+	color: var(--text);
+	font-size: var(--fs-small);
+	line-height: 22px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+.nav-item[aria-current="page"] .nav-item__count {
+	background: var(--bg-surface);
+}
+/* The foot of the navigation: the run's models, then the enforcement state. */
+.nav__bottom {
+	margin-top: auto;
+	display: flex;
+	flex-direction: column;
+}
+.nav__models {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	margin: 0;
+	padding: var(--space-3);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+/* The name on one line and the model under it: a model id may be as long as the navigation is wide. */
+.nav__model {
+	display: flex;
+	flex-direction: column;
+}
+.nav__model dt {
+	color: var(--muted);
+}
+.nav__model dd {
+	margin: 0;
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+.nav__foot {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding: var(--space-3);
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.nav__foot strong {
+	color: var(--text);
+	font-weight: 500;
+}
+/* Under the models the foot continues the same block, without a line above or between. */
+.nav__models + .nav__foot:not(.nav__foot--off) {
+	padding-top: 0;
+	border-top: 0;
+}
+.nav__foot--off {
+	border-top: 0;
+	border-radius: var(--radius-3);
+	background: var(--tint-red);
+	color: var(--text);
+}
+.enforcement {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.main {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.topbar {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	height: var(--topbar);
+	padding: 0 var(--edge);
+	background: var(--bg-page);
+	border-bottom: 1px solid var(--line);
+}
+.topbar__cwd {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted);
+	font-family: var(--font-pixel);
+	font-size: var(--fs-code);
+	font-variant-ligatures: none;
+}
+.topbar__run {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin-left: auto;
+}
+.topbar__run--quiet {
+	opacity: 0.55;
+}
+.topbar__elapsed {
+	color: var(--muted);
+}
+.topbar .topbar__menu {
+	display: none;
+}
+.progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: -1px;
+	height: 1px;
+	overflow: hidden;
+}
+.progress::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	width: 30%;
+	background: var(--accent);
+	animation: progress 1.2s var(--ease) infinite;
+}
+@keyframes progress {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(340%);
+	}
+}
+.view {
+	flex: 1;
+	min-width: 0;
+	padding: var(--space-7) var(--edge) var(--space-8);
+}
+.statement {
+	max-width: 30em;
+	font-family: var(--font-display);
+	font-size: var(--fs-statement);
+	line-height: var(--lh-statement);
+	font-weight: var(--fw-statement);
+	letter-spacing: -0.02em;
+	text-wrap: pretty;
+}
+/* A clause of the statement stays on one line when it fits, so lines break between clauses. */
+.statement__part {
+	display: inline-block;
+	max-width: 100%;
+}
+/* The phrase that matters, on the tint of what it means (red: serious or refused, amber: not established). */
+.statement__hl {
+	padding: 0 0.24em 0.04em;
+	margin: 0 -0.02em;
+	border-radius: var(--radius-3);
+	color: inherit;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+.statement__hl--bad {
+	background: color-mix(in srgb, var(--red) 30%, transparent);
+	color: var(--text);
+}
+.statement__hl--warn {
+	background: color-mix(in srgb, var(--yellow) 30%, transparent);
+	color: var(--text);
+}
+
+@media (max-width: 759px) {
+	.shell {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.nav {
+		position: fixed;
+		inset: 0 auto 0 0;
+		z-index: 20;
+		width: min(280px, 86vw);
+		transform: translateX(-100%);
+		transition: transform var(--pane) var(--ease);
+		box-shadow: none;
+	}
+	.nav--open {
+		transform: none;
+		box-shadow: var(--shadow-float);
+	}
+	.topbar .topbar__menu {
+		display: inline-flex;
+	}
+	.topbar__cwd {
+		display: none;
+	}
+	.topbar__brand {
+		display: block;
+	}
+	.statement {
+		font-size: 29px;
+		line-height: 37px;
+	}
+	.view {
+		padding-top: var(--space-6);
+	}
+}
+@media (min-width: 760px) {
+	.topbar__brand {
+		display: none;
+	}
+}
+.topbar__push {
+	margin-left: auto;
+}

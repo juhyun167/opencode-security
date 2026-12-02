@@ -1,0 +1,182 @@
+// SQLite access shared by the MCP server (separate process) and the pi extension (in-process).
+// node:sqlite is loaded through createRequire so its ExperimentalWarning can be filtered
+// without silencing other warnings (the pi TUI shares stderr with the terminal).
+import { createRequire } from "node:module";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { EDGES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
+
+export type Db = DatabaseSyncType;
+
+let sqliteModule: typeof import("node:sqlite") | undefined;
+
+function loadSqlite(): typeof import("node:sqlite") {
+	if (sqliteModule) return sqliteModule;
+	const original = process.emitWarning;
+	process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
+		const text = typeof warning === "string" ? warning : warning?.message;
+		if (typeof text === "string" && text.includes("SQLite is an experimental feature")) return;
+		return (original as (...args: unknown[]) => void).call(process, warning, ...rest);
+	}) as typeof process.emitWarning;
+	try {
+		sqliteModule = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+	} finally {
+		process.emitWarning = original;
+	}
+	return sqliteModule;
+}
+
+export interface OpenOptions {
+	readOnly?: boolean;
+}
+
+/** Open (and migrate, unless read-only) the review database. */
+export function openDb(path: string, options: OpenOptions = {}): Db {
+	const { DatabaseSync } = loadSqlite();
+	if (!options.readOnly) mkdirSync(dirname(path), { recursive: true });
+	const db = new DatabaseSync(path, options.readOnly ? { readOnly: true } : {});
+	db.exec("PRAGMA busy_timeout = 5000;");
+	if (!options.readOnly) {
+		db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+		migrate(db);
+	}
+	return db;
+}
+
+function migrate(db: Db): void {
+	db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+	const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
+	const current = row ? Number(row.value) : 0;
+	if (current >= SCHEMA_VERSION) return;
+	transaction(db, () => {
+		db.exec(SCHEMA_SQL);
+		// v4: the edges table of an older database does not accept the new relations. SQLite cannot
+		// change a CHECK, so the table is rebuilt; nothing refers to it.
+		const edges = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get() as { sql: string } | undefined;
+		if (edges && !edges.sql.includes("'contradicts'")) {
+			db.exec("ALTER TABLE edges RENAME TO edges_v3");
+			db.exec(EDGES_SQL.replace("CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, rel);", ""));
+			db.exec("INSERT INTO edges(run_id, src, dst, rel) SELECT run_id, src, dst, rel FROM edges_v3");
+			db.exec("DROP TABLE edges_v3");
+			db.exec("CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, rel)");
+		}
+		// v6: pause (docs/DESIGN.md §31). New columns only; existing runs are not paused.
+		const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name));
+		if (!runCols.has("paused_at")) db.exec("ALTER TABLE runs ADD COLUMN paused_at TEXT");
+		if (!runCols.has("paused_ms")) db.exec("ALTER TABLE runs ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0");
+		numberNodes(db);
+		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
+		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
+		if (!usageCols.has("model")) db.exec("ALTER TABLE run_usage ADD COLUMN model TEXT");
+		db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+			String(SCHEMA_VERSION),
+		);
+	});
+}
+
+/**
+ * v8: records are numbered from 1 per run and kind (docs/DESIGN.md §33). Existing records get their
+ * numbers in the order they were made, and the record numbers in the event log are rewritten to them.
+ * Runs made before this keep their intents' artifact directories under the old numbers.
+ */
+function numberNodes(db: Db): void {
+	const cols = new Set((db.prepare("PRAGMA table_info(nodes)").all() as Array<{ name: string }>).map((c) => c.name));
+	if (!cols.has("seq")) db.exec("ALTER TABLE nodes ADD COLUMN seq INTEGER NOT NULL DEFAULT 0");
+	if (!db.prepare("SELECT 1 FROM meta WHERE key = 'intent_dirs_numbered_from_run'").get()) {
+		const floor = Number((db.prepare("SELECT value FROM meta WHERE key = 'id_floor_runs'").get() as { value: string } | undefined)?.value ?? 0);
+		const max = (db.prepare("SELECT COALESCE(MAX(id), 0) m FROM runs").get() as { m: number }).m;
+		db.prepare("INSERT INTO meta(key, value) VALUES ('intent_dirs_numbered_from_run', ?)").run(String(Math.max(max, floor) + 1));
+	}
+	if (db.prepare("SELECT 1 FROM nodes WHERE seq = 0 LIMIT 1").get()) {
+		db.exec(
+			`UPDATE nodes SET seq = r.n FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY run_id, kind ORDER BY id) n FROM nodes) r WHERE nodes.id = r.id`,
+		);
+		const keys = new Map((db.prepare("SELECT id, kind, seq FROM nodes").all() as Array<{ id: number; kind: string; seq: number }>).map((n) => [n.id, n]));
+		const update = db.prepare("UPDATE run_events SET summary = ? WHERE id = ?");
+		for (const e of db.prepare("SELECT id, summary FROM run_events WHERE summary LIKE '%#%'").all() as Array<{ id: number; summary: string }>) {
+			const summary = renumberSummary(e.summary, (id) => keys.get(id));
+			if (summary !== e.summary) update.run(summary, e.id);
+		}
+	}
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_seq ON nodes(run_id, kind, seq)");
+}
+
+/**
+ * An event summary with its record numbers changed from internal ids to the numbers shown. Only the
+ * part opencode-security wrote is changed: what follows ": " or " [" is a title or reason someone wrote.
+ */
+export function renumberSummary(summary: string, key: (id: number) => { kind: string; seq: number } | undefined): string {
+	const cut = summary.search(/: | \[/);
+	const head = cut < 0 ? summary : summary.slice(0, cut);
+	const renamed = head.replace(/(?:\b(goal|intent|fact|finding) )?#(\d+)/g, (match, _word: string | undefined, n: string, offset: number) => {
+		if (/\b(run|event|step|policy) $/.test(head.slice(0, offset))) return match;
+		const k = key(Number(n));
+		return k ? `${k.kind} #${k.seq}` : match;
+	});
+	return cut < 0 ? renamed : renamed + summary.slice(cut);
+}
+
+export function nowIso(): string {
+	return new Date().toISOString();
+}
+
+let txDepth = new WeakMap<Db, number>();
+
+/**
+ * Run fn inside BEGIN IMMEDIATE ... COMMIT. Nested calls join the outer transaction.
+ * busy_timeout handles ordinary contention; a SQLITE_BUSY that still escapes is retried.
+ */
+export function transaction<T>(db: Db, fn: () => T): T {
+	const depth = txDepth.get(db) ?? 0;
+	if (depth > 0) return fn();
+	for (let attempt = 0; ; attempt++) {
+		try {
+			db.exec("BEGIN IMMEDIATE");
+		} catch (error) {
+			if (attempt < 5 && isBusy(error)) {
+				sleepSync(50 * (attempt + 1));
+				continue;
+			}
+			throw error;
+		}
+		txDepth.set(db, 1);
+		try {
+			const result = fn();
+			db.exec("COMMIT");
+			return result;
+		} catch (error) {
+			try {
+				db.exec("ROLLBACK");
+			} catch {
+				// already rolled back
+			}
+			throw error;
+		} finally {
+			txDepth.set(db, 0);
+		}
+	}
+}
+
+function isBusy(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /SQLITE_BUSY|database is locked/i.test(message);
+}
+
+function sleepSync(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Test helper: forget transaction bookkeeping (closed handles). */
+export function resetTransactionState(): void {
+	txDepth = new WeakMap();
+}
+
+export function parseJson<T>(text: string | null | undefined, fallback: T): T {
+	if (!text) return fallback;
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		return fallback;
+	}
+}

@@ -1,0 +1,9 @@
+/* OpenCode Security web UI. Tokens and rules: docs/web-ui/DESIGN.md. */
+@import "./fonts.css";
+@import "./tokens.css";
+@import "./base.css";
+@import "./shell.css";
+@import "./components.css";
+@import "./findings.css";
+@import "./overview.css";
+@import "./constraints.css";
