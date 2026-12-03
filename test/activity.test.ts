@@ -2,8 +2,9 @@
 // that never returned.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActivityRecorder, closeOpenActivity, redact, toolOutput, toolSummary } from "../src/core/activity.ts";
-import type { Db } from "../src/core/db.ts";
+import { ActivityRecorder, closeOpenActivity, insertActivity, redact, toolOutput, toolSummary } from "../src/core/activity.ts";
+import { type Db, openDb } from "../src/core/db.ts";
+import { ACTIVITY_SQL } from "../src/core/schema.ts";
 import { finalizeIntent } from "../src/core/store.ts";
 import { activeRun, tempDb } from "./helpers.ts";
 
@@ -86,7 +87,11 @@ test("calls left open are aborted when the intent ends or the agent shuts down; 
 		assert.equal(rows(t.db)[1]!.state, "aborted");
 		assert.equal(closeOpenActivity(t.db, run.id, null), 0);
 
-		const full = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "planner", level: "full" });
+		// Only the front session's "user" messages are the user's words; a planner round's is the task it was given.
+		const round = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "planner", level: "full" });
+		round.message({ role: "user", content: "[opencode-security round 1] ..." });
+		assert.equal(rows(t.db).length, 2);
+		const full = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "front", level: "full" });
 		full.ignoreUserText("kickoff prompt");
 		full.message({ role: "user", content: "kickoff prompt" });
 		full.message({ role: "user", content: "Skip the payment endpoints." });
@@ -103,6 +108,30 @@ test("calls left open are aborted when the intent ends or the agent shuts down; 
 		const broken = new ActivityRecorder({ db: () => ({ prepare: () => { throw new Error("locked"); } }) as never, runId: () => run.id, actor: "planner", level: "full" });
 		broken.toolStart("b1", "bash", { command: "ls" });
 		broken.message({ role: "assistant", content: "x" });
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("a database from before the front session was an actor accepts it after the migration, with its rows kept", () => {
+	const t = tempDb();
+	try {
+		const { run } = activeRun(t.db, t.dir);
+		insertActivity(t.db, { run_id: run.id, intent_id: null, actor: "planner", kind: "say", summary: "An earlier reply." });
+		// The table as schema v11 made it.
+		t.db.exec("DROP INDEX idx_activity_run_rev; DROP INDEX idx_activity_run_at; DROP INDEX idx_activity_open; ALTER TABLE run_activity RENAME TO old_activity");
+		t.db.exec(ACTIVITY_SQL.replace(",'front'", ""));
+		t.db.exec("INSERT INTO run_activity SELECT * FROM old_activity; DROP TABLE old_activity; UPDATE meta SET value = '11' WHERE key = 'schema_version'");
+		assert.throws(() => insertActivity(t.db, { run_id: run.id, intent_id: null, actor: "front", kind: "say", summary: "refused" }), /CHECK constraint failed/);
+		t.db.close();
+		const db = openDb(t.path);
+		try {
+			insertActivity(db, { run_id: run.id, intent_id: null, actor: "front", kind: "say", summary: "The review has started." });
+			assert.deepEqual((db.prepare("SELECT actor, summary FROM run_activity WHERE run_id = ? ORDER BY id").all(run.id) as Array<{ actor: string; summary: string }>).map((r) => `${r.actor}: ${r.summary}`), ["planner: An earlier reply.", "front: The review has started."]);
+			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "12");
+		} finally {
+			db.close();
+		}
 	} finally {
 		t.cleanup();
 	}

@@ -6,6 +6,7 @@ import { join, relative } from "node:path";
 import { roleModel, type SecurityConfig } from "../config.ts";
 import { type Db, nowIso } from "../core/db.ts";
 import {
+	addNote,
 	beginRound,
 	bindSession,
 	endBinding,
@@ -28,14 +29,14 @@ import {
 	type UserRequest,
 } from "../core/ext.ts";
 import { detectLanguageName } from "../core/language.ts";
-import { renderOverviewText, renderWakeChanges, requestFile } from "../core/overview.ts";
+import { renderOverviewText, renderRunResult, renderWakeChanges, requestFile } from "../core/overview.ts";
 import { dbPathOf, runDirOf } from "../core/paths.ts";
 import { createHash } from "node:crypto";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, savePolicy, setEnforcement } from "../core/policy-store.ts";
 import { type Policy, renderPolicy, ruleLine } from "../policy/policy.ts";
 import { intentDirName, labelOf, nodeLabel } from "../core/refs.ts";
 import { renderReport } from "../core/report.ts";
-import { addUsage, type Usage } from "../core/runs.ts";
+import { addUsage, setSelectedModels, type Usage } from "../core/runs.ts";
 import {
 	addEvent,
 	cancelContinuation,
@@ -82,7 +83,7 @@ import {
 	strandedIntents,
 	truncate,
 } from "../core/store.ts";
-import { continueMessage, continueWorkerMessage, finalMessage, kickoffMessage, RESTART_NOTE, roundMessage, stallMessage, workerTask } from "../prompts.ts";
+import { attentionMessage, continueMessage, continueWorkerMessage, finalMessage, kickoffMessage, RESTART_NOTE, roundMessage, stallMessage, workerTask } from "../prompts.ts";
 import { labelPack } from "../report/label-pack.ts";
 import { applyPolicyAnswer } from "./approval.ts";
 
@@ -125,12 +126,20 @@ export interface EngineHost {
 }
 
 const MAX_STALL_INTERVENTIONS = 2;
+/** A round that failed while pausing on model API errors is off is tried again after this long. */
+export const FAILED_ROUND_RETRY_MS = 60_000;
+/** Failed rounds in a row before the user is told (with pausing on model API errors off). */
+export const MAX_FAILED_ROUNDS = 3;
+/** Before a round is stopped, its tools' results tell the planner so for this long. */
+export const ROUND_ENDING_MS = 60_000;
 const REFUSAL_ATTENTION_THRESHOLD = 5;
 export const SANDBOX_SETTING_OFF = 'turned off by the setting "sandbox": false in opencode-security.json';
 
 function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
 }
+
+type Taken = { ids: number[]; started: number[]; notices: string[] };
 
 /** Pending changes for the next planner round. */
 class Triggers {
@@ -141,10 +150,17 @@ class Triggers {
 	get pending(): boolean {
 		return this.ids.size > 0 || this.started.length > 0 || this.notices.length > 0 || this.force;
 	}
-	take() {
+	take(): Taken {
 		const out = { ids: [...this.ids], started: [...new Set(this.started)], notices: this.notices };
 		this.clear();
 		return out;
+	}
+	/** Put back what a round was told and did not get to act on. */
+	restore(taken: Taken): void {
+		for (const id of taken.ids) this.ids.add(id);
+		this.started.unshift(...taken.started);
+		this.notices.unshift(...taken.notices);
+		this.force = true;
 	}
 	clear(): void {
 		this.ids = new Set();
@@ -161,9 +177,13 @@ export class Engine {
 	private readonly configOf: () => SecurityConfig;
 	private triggers = new Triggers();
 	private roundTimer: ReturnType<typeof setTimeout> | undefined;
-	/** The planner round in progress: its row id and session. */
-	private round: { id: number; n: number; sessionId: string; timeout?: ReturnType<typeof setTimeout>; cut?: boolean } | undefined;
+	/** Starts a round when nothing changed for a while and workers run (plannerHeartbeatMinutes). */
+	private heartbeat: ReturnType<typeof setTimeout> | undefined;
+	/** The planner round in progress: its row id and session, and what it was told. */
+	private round: { id: number; n: number; sessionId: string; startedAt: number; timeoutMs: number; taken: Taken; timeout?: ReturnType<typeof setTimeout>; cut?: boolean } | undefined;
 	private starting = false;
+	/** Rounds that failed in a row (with pausing on model API errors off). */
+	private failedRounds = 0;
 	private stallCount = 0;
 	private stallNote: string | undefined;
 	private finishing = false;
@@ -178,7 +198,11 @@ export class Engine {
 	private ticks = 0;
 	private firstRound = false;
 
-	constructor(opts: { cwd: string; db: () => Db; host: EngineHost; config: () => SecurityConfig }) {
+	private readonly failedRoundRetryMs: number;
+
+	/** failedRoundRetryMs: how long a failed round waits before it is tried again (tests shorten it). */
+	constructor(opts: { cwd: string; db: () => Db; host: EngineHost; config: () => SecurityConfig; failedRoundRetryMs?: number }) {
+		this.failedRoundRetryMs = opts.failedRoundRetryMs ?? FAILED_ROUND_RETRY_MS;
 		this.cwd = opts.cwd;
 		this.dbOf = opts.db;
 		this.host = opts.host;
@@ -246,6 +270,8 @@ export class Engine {
 		this.finishing = false;
 		this.stallCount = 0;
 		this.stallNote = undefined;
+		this.failedRounds = 0;
+		this.stopTimers();
 		this.triggers.clear();
 		this.refusalFlagged.clear();
 		this.lastBlockId = blockCursor(this.db, run.id).maxId;
@@ -255,6 +281,7 @@ export class Engine {
 		}
 		const front = frontSession(this.db, run.id);
 		if (!front) return undefined;
+		void this.syncModels(run);
 		return this.host.startSidecar({
 			sessionId: front,
 			runId: run.id,
@@ -305,11 +332,57 @@ export class Engine {
 		this.roundTimer.unref?.();
 	}
 
+	/** No round starts by itself any more: the run pauses or ends, or another process took the records. */
+	private stopTimers(): void {
+		if (this.roundTimer) clearTimeout(this.roundTimer);
+		if (this.heartbeat) clearTimeout(this.heartbeat);
+		this.roundTimer = this.heartbeat = undefined;
+	}
+
+	/** While workers run and nothing changes, a round looks at them from time to time. */
+	private armHeartbeat(): void {
+		if (this.heartbeat) clearTimeout(this.heartbeat);
+		this.heartbeat = undefined;
+		const minutes = this.config.plannerHeartbeatMinutes;
+		if (!minutes) return;
+		this.heartbeat = setTimeout(() => {
+			this.heartbeat = undefined;
+			const run = this.workingRun();
+			if (!run || (run.status !== "active" && run.status !== "needs_attention")) return;
+			if (!this.round && !this.starting && intentCounts(this.db, run.id).running > 0) {
+				this.triggers.force = true;
+				this.scheduleRound(0);
+			} else this.armHeartbeat();
+		}, minutes * 60_000);
+		this.heartbeat.unref?.();
+	}
+
 	private async plannerModel(run: RunRow, kind: "planner" | "worker"): Promise<ModelRef | undefined> {
 		const configured = kind === "planner" ? this.config.plannerModel : this.config.workerModel;
 		// The front session is asked only when the role has no model of its own.
 		const front = configured ? undefined : frontSession(this.db, run.id);
-		return roleModel(this.config, kind, front ? await this.host.frontModel(front) : undefined);
+		const model = roleModel(this.config, kind, front ? await this.host.frontModel(front) : undefined);
+		this.recordModel(run.id, kind, model);
+		return model;
+	}
+
+	/** Record the model a role's next reply comes from, so the web UI shows a change before that reply. */
+	private recordModel(runId: number, kind: "planner" | "worker", model: ModelRef | undefined): void {
+		if (!model) return;
+		try {
+			setSelectedModels(this.db, runId, { [kind]: `${model.providerID}/${model.id}` });
+		} catch {
+			// informational; never disturbs the run
+		}
+	}
+
+	/** The models of both roles as they are now: read when the run is taken up (another front session, other settings). */
+	private async syncModels(run: RunRow): Promise<void> {
+		try {
+			for (const kind of ["planner", "worker"] as const) await this.plannerModel(run, kind);
+		} catch (error) {
+			this.log(`models not recorded: ${(error as Error).message}`);
+		}
 	}
 
 	/** What the round reads first: pending requests to the user, so the planner neither repeats nor waits for them. */
@@ -335,10 +408,12 @@ export class Engine {
 			const first = this.firstRound;
 			this.firstRound = false;
 			const continued = listContinuations(db, run.id).length > 0;
+			const timeoutMs = this.config.plannerTimeoutMinutes * 60_000;
 			const text = roundMessage({
 				runId: run.id,
 				round: row.round,
 				time: new Date().toLocaleString(),
+				minutes: this.config.plannerTimeoutMinutes,
 				lead: first
 					? continued
 						? "The run is active again: what the user confirmed is recorded. Create intents for the new goals, dispatch them, and end the round."
@@ -360,18 +435,20 @@ export class Engine {
 				sessionId = await this.host.createSession({ role: "planner", title: `security review #${run.id} · planner round ${row.round}`, ...(model ? { model } : {}) });
 				bindSession(db, { sessionId, runId: run.id, role: "planner", round: row.round, ...(model ? { model: `${model.providerID}/${model.id}` } : {}) });
 				setRoundSession(db, row.id, sessionId);
-				this.round = { id: row.id, n: row.round, sessionId };
-				this.round.timeout = setTimeout(() => void this.cutRound(row.id), this.config.plannerTimeoutMinutes * 60_000);
+				this.round = { id: row.id, n: row.round, sessionId, startedAt: Date.now(), timeoutMs, taken };
+				this.round.timeout = setTimeout(() => void this.cutRound(row.id), timeoutMs);
 				this.round.timeout.unref?.();
+				if (this.heartbeat) clearTimeout(this.heartbeat);
+				this.heartbeat = undefined;
 				await this.host.prompt(sessionId, text);
 			} catch (error) {
 				endRound(db, row.id, "failed");
 				if (this.round?.id === row.id) this.clearRound();
 				// What the round was to be told is kept for the next one.
-				for (const id of taken.ids) this.triggers.ids.add(id);
-				this.triggers.started.push(...taken.started);
-				this.triggers.notices.push(...taken.notices);
-				await this.pauseForFailure(`the planner's round could not start: ${(error as Error).message}`);
+				this.triggers.restore(taken);
+				if (stall) this.stallNote = stall;
+				if (first) this.firstRound = true;
+				await this.roundFailed(run.id, `the planner's round could not start: ${(error as Error).message}`);
 			}
 		} finally {
 			this.starting = false;
@@ -402,15 +479,19 @@ export class Engine {
 		const run = this.liveRun();
 		if (!run || this.finishing) return;
 		if (outcome === "failed") {
-			this.triggers.force = true;
-			if (this.config.pauseOnProviderError) return void (await this.pauseForFailure(`${MODEL_API_PAUSE} for the planner: ${detail || "unknown error"}`));
+			// What the round was told is told again: it did not get to act on it.
+			this.triggers.restore(round.taken);
+			return void (await this.roundFailed(run.id, `${MODEL_API_PAUSE} for the planner: ${truncate(detail || "unknown error", 300)}`));
 		}
+		this.failedRounds = 0;
 		if (outcome === "interrupted") {
-			if (this.pausing || isPaused(run)) return; // pause keeps what the round was told; resume starts a new one
+			// The run pauses (pause put back what the round was told); resume starts a new round.
+			if (this.pausing || isPaused(run)) return;
 			if (cut) this.triggers.notices.push(`The previous round was stopped after ${this.config.plannerTimeoutMinutes} min. What it did not record is lost; read the run state and continue.`);
 			else {
 				// Stopped from outside (the user interrupted the planner's session): the run pauses.
-				this.triggers.force = true;
+				this.triggers.restore(round.taken);
+				this.stopTimers();
 				setRunPaused(db, run.id, "user", "the planner's round was interrupted");
 				await this.holdWorkers(run.id);
 				return;
@@ -427,7 +508,7 @@ export class Engine {
 			if (this.stallCount >= MAX_STALL_INTERVENTIONS) {
 				this.stallCount = 0;
 				setRunStatus(db, after.id, "needs_attention", "system", "no work in progress while goals remain open");
-				await this.tellFront(after.id, `[opencode-security] Run #${after.id} needs the user's attention: no work is in progress and ${plural(open, "goal")} remain${open === 1 ? "s" : ""} open. Tell the user, and record what they want with security_add_hint (the planner then continues), or stop the run if they say so.`);
+				await this.tellFront(after.id, attentionMessage(after.id, open));
 				return;
 			}
 			this.stallCount++;
@@ -436,6 +517,28 @@ export class Engine {
 		}
 		this.stallCount = 0;
 		if (this.triggers.pending) this.scheduleRound(0);
+		else this.armHeartbeat();
+	}
+
+	/**
+	 * A round failed: the run pauses (the workers would meet the same), or, with pausing on model API
+	 * errors off, the round is tried again later. After MAX_FAILED_ROUNDS failures in a row nothing is
+	 * tried any more: the run waits for the user, as nobody else would notice that it stands still.
+	 */
+	private async roundFailed(runId: number, reason: string): Promise<void> {
+		if (this.config.pauseOnProviderError) return void (await this.pauseForFailure(reason));
+		this.failedRounds++;
+		if (this.failedRounds >= MAX_FAILED_ROUNDS) {
+			this.failedRounds = 0;
+			const db = this.db;
+			const run = getRun(db, runId);
+			if (!run || !isLive(run)) return;
+			if (run.status === "active") setRunStatus(db, runId, "needs_attention", "system", `${MAX_FAILED_ROUNDS} planner rounds failed in a row`);
+			await this.tellFront(runId, attentionMessage(runId, countOpenGoals(db, runId), reason));
+			return;
+		}
+		this.log(`a planner round of run #${runId} failed (${reason}); it is tried again in ${Math.round(this.failedRoundRetryMs / 1000)} s`);
+		this.scheduleRound(this.failedRoundRetryMs);
 	}
 
 	private async tellFront(runId: number, text: string): Promise<void> {
@@ -477,7 +580,7 @@ export class Engine {
 		if (!b) return;
 		try {
 			if (b.role === "worker" && b.intent_id) addUsage(this.db, b.run_id, `worker:${sessionId}`, b.intent_id, usage, model);
-			else addUsage(this.db, b.run_id, "planner", null, usage, model);
+			else addUsage(this.db, b.run_id, b.role === "front" ? "front" : "planner", null, usage, model);
 		} catch {
 			// usage is informational
 		}
@@ -756,13 +859,13 @@ First record anything you already learned with security_record_facts, then conti
 		if (!run || isPaused(run)) return undefined;
 		this.pausing = true;
 		try {
-			if (this.roundTimer) clearTimeout(this.roundTimer);
-			this.roundTimer = undefined;
+			this.stopTimers();
 			// The record first: a worker that ends while it is being paused is then read as paused, not failed.
 			setRunPaused(db, run.id, actor, reason);
 			if (this.round) {
 				// What the round in progress was told is told again after resume.
-				this.triggers.force = true;
+				this.triggers.restore(this.round.taken);
+				this.round.taken = { ids: [], started: [], notices: [] };
 				await this.host.interrupt(this.round.sessionId).catch(() => {});
 				if (this.round) {
 					endRound(db, this.round.id, "interrupted");
@@ -792,8 +895,7 @@ First record anything you already learned with security_record_facts, then conti
 		if (!run || isPaused(run) || this.finishing || this.pausing) return;
 		if (intentCounts(db, run.id).running > 0) return;
 		if (!heldIntents(db, run.id).some((i) => !i.body.hold?.released)) return;
-		if (this.roundTimer) clearTimeout(this.roundTimer);
-		this.roundTimer = undefined;
+		this.stopTimers();
 		setRunPaused(db, run.id, "user", "its workers were stopped");
 	}
 
@@ -819,16 +921,32 @@ First record anything you already learned with security_record_facts, then conti
 		}
 		await this.pump();
 		const run = getRun(db, live.id)!;
+		let kept = "";
 		if (run.status !== "scoping") {
 			const lines = held.map((h) => {
 				const n = getNodeRow(db, h.id)!;
 				return `${nodeLabel(n)} "${n.title}" ${n.state === "running" ? "continues" : "waits for a free worker slot"}`;
 			});
+			// What the user says with resume is a direction for the planner, kept like every other one. A
+			// message too long for a hint is still told to the next round, once.
+			let direction = "";
+			if (message) {
+				try {
+					const hint = addNote(db, live.id, "hint", "user", message);
+					direction = ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}`;
+					kept = ` Your message is kept as a direction for the planner (hint #${hint}).`;
+				} catch (error) {
+					if (!(error instanceof ReviewError)) throw error;
+					direction = ` The user's message: ${message}`;
+					kept = ` Your message was told to the planner once but not kept as a direction: ${error.message}`;
+				}
+			}
 			this.trigger({
-				notice: `The run was ${wasPaused ? "paused and the user resumed it" : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${message ? ` The user's message: ${message}` : ""}`,
+				force: true,
+				notice: `The run was ${wasPaused ? "paused and the user resumed it" : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${direction}`,
 			});
 		}
-		return `run #${live.id} resumed.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}`;
+		return `run #${live.id} resumed.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}${kept}`;
 	}
 
 	/**
@@ -914,8 +1032,7 @@ First record anything you already learned with security_record_facts, then conti
 	}
 
 	private leave(runId: number): void {
-		if (this.roundTimer) clearTimeout(this.roundTimer);
-		this.roundTimer = undefined;
+		this.stopTimers();
 		this.triggers.clear();
 		for (const t of this.workerTimers.values()) clearTimeout(t);
 		this.workerTimers.clear();
@@ -932,8 +1049,7 @@ First record anything you already learned with security_record_facts, then conti
 	private async finishRun(runId: number, status: RunStatus, reason: string, final: boolean): Promise<string> {
 		const db = this.db;
 		this.finishing = true;
-		if (this.roundTimer) clearTimeout(this.roundTimer);
-		this.roundTimer = undefined;
+		this.stopTimers();
 		this.triggers.clear();
 		const stops: string[] = [];
 		for (const intent of listIntents(db, runId, ["running", "queued", "open"])) {
@@ -960,7 +1076,7 @@ First record anything you already learned with security_record_facts, then conti
 		this.leave(runId);
 		if (round) endBinding(db, round.sessionId);
 		if (front) {
-			if (final) await this.host.notifyFront(front, finalMessage(runId, status, shown)).catch(() => {});
+			if (final) await this.host.notifyFront(front, finalMessage(runId, status, shown, renderRunResult(db, runId))).catch(() => {});
 			this.host.releaseFront?.(front);
 		}
 		return shown;
@@ -1090,8 +1206,8 @@ First record anything you already learned with security_record_facts, then conti
 	 * database, which no longer holds it; the caller stops the sessions and sandbox hosts.
 	 */
 	recordsRemoved(): void {
-		if (this.roundTimer) clearTimeout(this.roundTimer);
-		this.roundTimer = undefined;
+		this.stopTimers();
+		this.failedRounds = 0;
 		if (this.round?.timeout) clearTimeout(this.round.timeout);
 		this.round = undefined;
 		this.triggers.clear();
@@ -1115,6 +1231,12 @@ First record anything you already learned with security_record_facts, then conti
 	/** For the status line: whether a planner round is in progress. */
 	roundRunning(): boolean {
 		return !!this.round;
+	}
+
+	/** The round of this session is stopped in under a minute: its tools' results say so. */
+	roundEndingSoon(sessionId: string): boolean {
+		const r = this.round;
+		return !!r && r.sessionId === sessionId && Date.now() >= r.startedAt + r.timeoutMs - Math.min(ROUND_ENDING_MS, r.timeoutMs / 2);
 	}
 
 	/** Labels for tool results. */

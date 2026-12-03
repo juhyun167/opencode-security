@@ -4,6 +4,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { activeAdvisories, browserAllowed, ghidraAllowed, needsInspection, ruleLine } from "../policy/policy.ts";
 import type { Db } from "./db.ts";
+import { listNotes } from "./ext.ts";
 import { parseJson } from "./db.ts";
 import { getEnforcement, getPolicy, listBlocks, type PolicyBlock } from "./policy-store.ts";
 import { planOf, presentBody, presentFact, yieldedLabels } from "./present.ts";
@@ -212,6 +213,7 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		.slice(0, 10);
 	const scope = getScope(db, runId);
 	const prior = listRuns(db, { limit: 5 }).filter((r) => r.id !== runId);
+	const hints = listNotes(db, runId).filter((n) => n.kind === "hint");
 	return {
 		run: { id: run.id, status: run.status, ...requestView(run.request, runDir), created_at: run.created_at, scope_confirmed_at: run.scope_confirmed_at },
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
@@ -219,6 +221,8 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		...continuationView(db, runId),
 		goals: listGoals(db, runId).map((g) => goalView(db, g)),
 		plan: planOf(db, runId),
+		// The user's directions in force (security_add_hint); security_retire_hint takes their numbers.
+		...(hints.length ? { user_hints: hints.map((h) => ({ id: h.id, text: h.text })) } : {}),
 		intents: {
 			counts: intentCounts(db, runId),
 			running: by(["running"]).map((i) => intentBrief(db, i)),
@@ -606,6 +610,29 @@ export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: numb
 		}
 	}
 	if (autoStarted.length) lines.push(`- Started from queue: ${labelsOf(db, autoStarted).join(", ")}`);
+	return lines.join("\n");
+}
+
+/**
+ * What an ended run came to, for the front session's closing summary: the front session is not told
+ * what the planner and the workers did while the run was in progress, so it reads the outcome here.
+ */
+export function renderRunResult(db: Db, runId: number): string {
+	const goals = listGoals(db, runId);
+	const counts = intentCounts(db, runId) as Record<string, number>;
+	const findings = db
+		.prepare(
+			"SELECT n.seq, n.title, fa.severity, fa.verification_status FROM nodes n JOIN finding_attrs fa ON fa.node_id = n.id WHERE n.run_id = ? AND n.kind = 'finding' AND n.state = 'reported' ORDER BY CASE fa.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, n.id",
+		)
+		.all(runId) as Row[];
+	const MAX = 30;
+	const lines = ["Goals:", ...goals.map((g) => `  ${nodeLabel(g)} [${g.state}] ${truncate(g.title, 160)}${g.body.resolution?.reason ? ` | ${truncate(String(g.body.resolution.reason), 200)}` : ""}`)];
+	lines.push(findings.length ? `Findings (${findings.length}, most severe first):` : "Findings: none reported");
+	for (const f of findings.slice(0, MAX)) lines.push(`  finding #${f.seq} ${f.severity} (${f.verification_status}) ${truncate(f.title, 140)}`);
+	if (findings.length > MAX) lines.push(`  (+${findings.length - MAX} more in the report)`);
+	const ended = ["done", "blocked", "exhausted", "failed", "cancelled"].filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`);
+	lines.push(`Intents: ${ended.join(", ") || "none"}`);
+	lines.push(...disputeLines(db, runId));
 	return lines.join("\n");
 }
 

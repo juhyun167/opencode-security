@@ -26,6 +26,11 @@ export interface SecurityConfig {
 	workerWebTools: boolean;
 	/** Upper bound for one planner round, in minutes. */
 	plannerTimeoutMinutes: number;
+	/**
+	 * A planner round starts when nothing has changed for this many minutes while workers run, so that
+	 * the planner looks at intents that need attention. 0 turns it off.
+	 */
+	plannerHeartbeatMinutes: number;
 	/** Model for /security-review report, e.g. "anthropic/claude-sonnet-5-5". Omit to use the session's model. */
 	reportModel?: string;
 	/** "auto": the language of the request (docs/DESIGN.md §25); otherwise the English name of a language. */
@@ -33,7 +38,7 @@ export interface SecurityConfig {
 	/**
 	 * Pause the run when the model API fails for the planner or a worker after opencode's own retries (a rate
 	 * limit, a gateway error, a lost connection, a refused key): nothing runs until /security-review
-	 * resume (docs/DESIGN.md §35). Off: a failed worker goes to the planner as before.
+	 * resume (docs/DESIGN.md §35). Off: a failed worker goes to the planner, and a failed round is tried again later.
 	 */
 	pauseOnProviderError: boolean;
 	wakeDebounceMs: number;
@@ -84,6 +89,7 @@ export const DEFAULT_CONFIG: SecurityConfig = {
 	maxWorkers: 8,
 	workerTimeoutMinutes: 30,
 	plannerTimeoutMinutes: 15,
+	plannerHeartbeatMinutes: 10,
 	workerWebTools: true,
 	targetCaCerts: [],
 	outputLanguage: "auto",
@@ -126,6 +132,7 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	num("maxWorkers", 1, 8);
 	num("workerTimeoutMinutes", 1, 240);
 	num("plannerTimeoutMinutes", 1, 120);
+	num("plannerHeartbeatMinutes", 0, 240);
 	if (typeof merged.workerWebTools === "boolean") config.workerWebTools = merged.workerWebTools;
 	for (const key of ["plannerModel", "workerModel"] as const) {
 		const v = merged[key];

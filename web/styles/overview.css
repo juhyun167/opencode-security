@@ -3095,3 +3095,71 @@ a.sk__label:hover .sk__name {
 	padding-top: 0;
 	border-top: 1px solid var(--line);
 }
+
+/* ── work: the card that follows the pointer over a row of the timeline ──── */
+.tip {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 50;
+	display: grid;
+	gap: var(--space-2);
+	width: min(360px, calc(100vw - 2 * var(--space-3)));
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-4);
+	background: var(--bg-surface);
+	box-shadow: var(--shadow-float);
+	color: var(--text);
+	pointer-events: none;
+	animation: tip-in var(--fast) var(--ease);
+}
+@keyframes tip-in {
+	from {
+		opacity: 0;
+	}
+}
+.tip p {
+	margin: 0;
+}
+.tip__title {
+	font-family: var(--font-display);
+	font-size: var(--fs-card-title);
+	font-weight: var(--fw-section);
+	line-height: var(--lh-card-title);
+	overflow-wrap: anywhere;
+}
+.tip__id {
+	margin-right: var(--space-2);
+	color: var(--dim);
+	font-weight: 500;
+}
+.tip__meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--space-2);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.tip__meta > * + *:not(.sq + *)::before {
+	content: "·";
+	margin-right: var(--space-2);
+	color: var(--dim);
+}
+.tip__meta b {
+	color: var(--text);
+}
+.tip__summary {
+	display: -webkit-box;
+	overflow: hidden;
+	padding-top: var(--space-2);
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 8;
+}

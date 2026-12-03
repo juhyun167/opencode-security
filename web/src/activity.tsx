@@ -113,7 +113,7 @@ function role(i: ActivityItem, recorded: boolean): Role {
 
 function inChannel(i: ActivityItem, channel: Channel, r: Role): boolean {
 	if (channel === "all") return true;
-	if (channel === "planner") return r === "run" || i.intent_id === null || (i.actor === "planner" && i.source === "activity");
+	if (channel === "planner") return r === "run" || i.intent_id === null || ((i.actor === "planner" || i.actor === "front") && i.source === "activity");
 	return i.intent_id === channel;
 }
 
@@ -353,6 +353,7 @@ function speaker(t: Extract<Turn, { kind: "turn" }>, names: Map<number, IntentBr
 	if (t.mixed) return { name: `Workers ${[...new Set(t.items.map(({ i }) => i.intent_id))].map((n) => `#${n}`).join(", ")}` };
 	if (t.actor === "user") return { name: "You" };
 	if (t.actor === "planner") return { name: "Planner" };
+	if (t.actor === "front") return { name: "Front session" };
 	const intent = t.intent !== null ? names.get(t.intent) : undefined;
 	return { name: `Worker #${t.intent ?? "?"}`, ...(channel === "all" && intent ? { about: intent.title } : {}) };
 }
@@ -433,7 +434,7 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 	const live = !t.mixed && t.actor === "worker" && t.intent !== null && names.get(t.intent)?.state === "running";
 	return (
 		<div class={`turn turn--${t.actor}`}>
-			<Avatar kind={t.actor === "planner" ? "planner" : "worker"} live={live} />
+			<Avatar kind={t.actor === "planner" || t.actor === "front" ? "planner" : "worker"} live={live} />
 			<div class="turn__body">
 				<div class="turn__head">
 					{t.actor === "worker" && channel === "all" && t.intent !== null && !t.mixed ? (

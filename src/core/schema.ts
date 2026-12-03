@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -30,6 +30,32 @@ CREATE TABLE IF NOT EXISTS run_notes (
   round      INTEGER                      -- the planner round it was made in (a hint: the latest round then); NULL before v11
 );
 CREATE INDEX IF NOT EXISTS idx_notes_run ON run_notes(run_id, state);
+`;
+
+/** v12: the front session is an actor of its own; the CHECK of an older table does not accept it. */
+export const ACTIVITY_SQL = `
+-- ── activity (schema v5, docs/DESIGN.md §30) ─────────────────
+-- Tool calls and messages of the planner's rounds, the workers, and the front session (the user's
+-- opencode session; 'front' since v12, before that its activity was the planner's). rev grows with
+-- every insert and update, so a reader can ask for what changed since the rev it last saw.
+CREATE TABLE IF NOT EXISTS run_activity (
+  id          INTEGER PRIMARY KEY,
+  rev         INTEGER NOT NULL,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  intent_id   INTEGER,
+  actor       TEXT NOT NULL CHECK (actor IN ('planner','worker','user','front')),
+  kind        TEXT NOT NULL CHECK (kind IN ('tool','say')),
+  tool        TEXT,
+  summary     TEXT NOT NULL,
+  detail      TEXT,
+  state       TEXT CHECK (state IN ('running','ok','error','aborted')),
+  at          TEXT NOT NULL,
+  ended_at    TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_activity_run_rev ON run_activity(run_id, rev);
+CREATE INDEX IF NOT EXISTS idx_activity_run_at ON run_activity(run_id, at);
+CREATE INDEX IF NOT EXISTS idx_activity_open ON run_activity(run_id, intent_id) WHERE state = 'running';
 `;
 
 export const SCHEMA_SQL = `
@@ -233,28 +259,7 @@ CREATE TABLE IF NOT EXISTS run_usage (
   PRIMARY KEY (run_id, source)
 );
 
--- ── activity (schema v5, docs/DESIGN.md §30) ─────────────────
--- Tool calls and messages of the planner and the workers. rev grows with every insert and update,
--- so a reader can ask for what changed since the rev it last saw.
-CREATE TABLE IF NOT EXISTS run_activity (
-  id          INTEGER PRIMARY KEY,
-  rev         INTEGER NOT NULL,
-  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  intent_id   INTEGER,
-  actor       TEXT NOT NULL CHECK (actor IN ('planner','worker','user')),
-  kind        TEXT NOT NULL CHECK (kind IN ('tool','say')),
-  tool        TEXT,
-  summary     TEXT NOT NULL,
-  detail      TEXT,
-  state       TEXT CHECK (state IN ('running','ok','error','aborted')),
-  at          TEXT NOT NULL,
-  ended_at    TEXT,
-  duration_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_activity_run_rev ON run_activity(run_id, rev);
-CREATE INDEX IF NOT EXISTS idx_activity_run_at ON run_activity(run_id, at);
-CREATE INDEX IF NOT EXISTS idx_activity_open ON run_activity(run_id, intent_id) WHERE state = 'running';
-
+${ACTIVITY_SQL}
 -- ── opencode sessions and user requests (schema v10, docs/DESIGN.md §4.3) ─────
 -- Which opencode session does what for a run. A tool call is served only for a bound session.
 CREATE TABLE IF NOT EXISTS session_bindings (

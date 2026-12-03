@@ -17,21 +17,45 @@ opencode는 `opencode run`과 `opencode`(TUI)로만 실행합니다. 플러그�
 
 ## 2. 설치
 
+opencode와 Node.js가 설치되어 있으면 설치 스크립트 하나로 끝납니다.
+
 ```bash
 cd /path/to/opencode-security
-npm install          # sandbox-runtime 패치(postinstall)를 포함합니다
-node scripts/build-web.mjs   # 웹 UI를 쓰려면 한 번 실행합니다
-npm run setup-browser        # worker의 브라우저 도구를 쓰려면 헤드리스 Chromium을 내려받습니다
+./install.sh
 ```
 
-점검할 디렉토리에 플러그인을 연결합니다.
+`install.sh`는 opencode와 Node.js의 버전을 확인하고, `npm install`을 실행하고, 플러그인을 `~/.config/opencode/plugins/opencode-security`에, 터미널 래퍼를 `~/.local/bin/ocsec`에 심볼릭 링크로 연결합니다. 다시 실행해도 안전하며, opencode 자체는 설치하지 않습니다.
+
+직접 설치하려면 `npm install`을 실행한 뒤 플러그인을 연결합니다.
+
+```bash
+cd /path/to/opencode-security
+npm install
+```
+
+`npm install`은 필요한 준비를 함께 진행합니다.
+
+- 샌드박스 런타임(sandbox-runtime)을 패치합니다.
+- 웹 UI 페이지를 `dist/web`에 빌드합니다.
+- worker의 브라우저 도구가 사용하는 헤드리스 Chromium을 내려받습니다(`OPENCODE_SECURITY_SKIP_BROWSER=1`로 건너뜁니다).
+- Linux에서는 root 권한이 필요한 단계를 나열하고, 확인을 받은 뒤 sudo로 실행합니다: apt-get으로 설치하는 샌드박스 도구(`bubblewrap`, `socat`, `ripgrep`), Ubuntu 24.04 이상에서 `scripts/setup-ubuntu-bwrap.sh`가 설치하는 전용 bubblewrap, 브라우저의 시스템 라이브러리입니다. 비밀번호는 sudo가 직접 묻습니다.
+
+터미널이 없거나(CI, 백그라운드 설치) `OPENCODE_SECURITY_SKIP_SUDO=1`이면 root 단계를 실행하지 않고 출력만 합니다. `OPENCODE_SECURITY_AUTO_SUDO=1`이면 확인 없이 실행합니다. 준비 과정을 다시 실행하려면 `npm run setup`을 실행하고, 단계를 직접 실행하려면 다음 명령을 사용합니다.
+
+```bash
+sudo apt-get install bubblewrap socat ripgrep
+sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
+npm run setup-browser                    # Linux에서 시스템 라이브러리까지 설치하려면 -- --with-deps
+```
+
+점검할 디렉토리에만 플러그인을 연결하려면 다음과 같이 합니다.
 
 ```bash
 mkdir -p <대상 디렉토리>/.opencode/plugins
 ln -s /path/to/opencode-security <대상 디렉토리>/.opencode/plugins/opencode-security
 ```
 
-모든 디렉토리에서 플러그인을 사용하려면 전역 설정 디렉토리에 연결합니다.
+모든 디렉토리에서 플러그인을 사용하려면 전역 설정 디렉토리에 연결합니다(`install.sh`가 하는 일입니다).
 
 ```bash
 mkdir -p ~/.config/opencode/plugins
@@ -46,11 +70,11 @@ ln -s /path/to/opencode-security ~/.config/opencode/plugins/opencode-security
 }
 ```
 
-전역으로 설치하면 모든 opencode 세션에 `security-*` 에이전트와 `/security-review` 명령이 등록됩니다. `.opencode-security/` 디렉토리는 run을 시작하거나 기록을 남길 때만 만들어집니다. 어느 방법이든 플러그인이 저장소를 직접 가리키므로, 저장소를 업데이트한 뒤에는 `npm install`과 `npm run build`만 다시 실행하면 됩니다.
+전역으로 설치하면 모든 opencode 세션에 `security-*` 에이전트와 `/security-review` 명령이 등록됩니다. `.opencode-security/` 디렉토리는 run을 시작하거나 기록을 남길 때만 만들어집니다. 어느 방법이든 플러그인이 저장소를 직접 가리키므로, 저장소를 업데이트한 뒤에는 `npm install`만 다시 실행하면 됩니다.
 
 설치를 확인하려면 해당 디렉토리에서 `opencode plugin list`를 실행합니다. 목록에 `opencode-security`가 나타나면 플러그인이 로드된 것입니다.
 
-`bin/ocsec`를 `PATH`에 두면 터미널 래퍼를 `ocsec`로 실행할 수 있습니다.
+`bin/ocsec`를 `PATH`에 두면 터미널 래퍼를 `ocsec`로 실행할 수 있습니다(`install.sh`는 `~/.local/bin`에 연결합니다).
 
 ## 3. 사용법
 
@@ -69,7 +93,7 @@ ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세
 | 명령 | 하는 일 |
 |---|---|
 | `ocsec review [--no-sandbox] [--standalone] [-m 공급자/모델] <요청>` | 새 점검(run)을 시작합니다. |
-| `ocsec resume [메시지]` | 일시 정지했거나 opencode가 종료되어 멈춘 run을 이어서 진행합니다. |
+| `ocsec resume [메시지]` | 일시 정지했거나 opencode가 종료되어 멈춘 run을 이어서 진행합니다. 메시지는 planner가 이후의 라운드에서도 따르는 지시(hint)로 저장됩니다. |
 | `ocsec continue <메시지>` | 끝난 run을 다시 열고 추가 지시를 전달합니다. |
 | `ocsec pause`, `ocsec stop` | 진행 중인 run에 일시 정지나 중지를 요청합니다. 중지할 때에는 run을 보관할지 삭제할지 묻습니다. |
 | `ocsec delete <run 번호>` | 끝난 run을 확인을 거쳐 삭제합니다. |
@@ -85,7 +109,7 @@ ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세
 
 - **중지:** `/security-review stop`(래퍼에서는 `/stop`)을 실행하면 세 가지 중에서 고릅니다: 부분 보고서를 남기고 보관, 중지하고 삭제, 취소. 삭제를 고르면 무엇이 지워지는지 보여 주고 한 번 더 확인합니다. 질문 없이 바로 지정하려면 `stop keep`이나 `stop delete`를 씁니다. 답할 수 있는 터미널이 연결되어 있지 않으면 보관으로 처리합니다.
 - **삭제:** 끝난 run은 `/security-review delete <번호>`, `ocsec delete <번호>`, 또는 TUI 제어판의 "Runs" 항목으로 삭제합니다. run의 기록(finding, fact, intent), 보고서와 산출물 디렉토리, planner와 worker의 opencode 세션이 지워집니다. 사용자와 대화한 세션은 지워지지 않습니다. 진행 중이거나 일시 정지된 run은 먼저 중지해야 합니다.
-- **오류 시 일시 정지:** planner나 worker의 모델 API 요청이 HTTP 오류(429, 502 등)로 실패하면 3회까지 재시도하고, 그래도 실패하면 run을 일시 정지하고 사유를 알려 줍니다. 재시도 사이의 대기는 최대 30초입니다. 문제가 해결된 뒤 `/security-review resume`(또는 `ocsec resume`)으로 이어서 진행합니다. 일시 정지되면 `ocsec review` 명령은 종료됩니다.
+- **오류 시 일시 정지:** planner나 worker의 모델 API 요청이 HTTP 오류(429, 502 등)로 실패하면 3회까지 재시도하고, 그래도 실패하면 run을 일시 정지하고 사유를 알려 줍니다. `pauseOnProviderError`가 `false`이면 실패한 planner 라운드를 1분 뒤에 다시 시도하고, 3회 연속으로 실패하면 더 시도하지 않고 사용자에게 알립니다. 재시도 사이의 대기는 최대 30초입니다. 문제가 해결된 뒤 `/security-review resume`(또는 `ocsec resume`)으로 이어서 진행합니다. 일시 정지되면 `ocsec review` 명령은 종료됩니다.
 
 ### 웹 UI
 
@@ -95,6 +119,7 @@ run을 시작하거나 재개하면 점검 기록을 보여 주는 읽기 전용
 - **접속:** 접속 키 없이 `http://<IP>:<포트>/`로 엽니다. 주소는 run을 시작할 때 "Security review run #n started" 바로 아래에 표시됩니다. `ocsec review`에서는 터미널에도 출력됩니다. 이후에는 `/security-review web`, TUI 제어판의 "Web UI" 항목, `ocsec web`으로 다시 볼 수 있습니다.
 - **다른 호스트에서 접속:** 웹 UI는 모든 네트워크 인터페이스(`0.0.0.0`)에서 수신하며, 이 컴퓨터의 네트워크 주소도 함께 표시됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다.
 - **주의:** 포트에 닿을 수 있는 사람은 누구나 점검 기록을 읽을 수 있습니다. 기록에는 토큰이나 계정 같은 값이 포함될 수 있고 통신도 암호화되지 않으므로, 신뢰할 수 있는 네트워크에서만 사용해야 합니다. 쓸 일이 없으면 `/security-review web stop`으로 끕니다.
+- **대기 알림:** planner가 사용자에게 요청한 질문과 규칙 승인이 답을 기다리는 동안, 페이지 위쪽에 그 내용이 표시됩니다. 왼쪽 메뉴의 "Notify me when one waits"를 누르면 브라우저의 데스크톱 알림으로도 알려 줍니다.
 - **종료:** 웹 UI는 opencode 프로세스와 함께 끝납니다. `ocsec review`로 실행한 run이 끝난 뒤에 기록을 보려면 `ocsec web`을 실행합니다.
 
 TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
@@ -138,11 +163,12 @@ TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 | `reportModel` | front 세션의 모델 | 통합 보고서를 작성할 모델입니다. |
 | `maxWorkers` | `8` | 동시에 실행할 worker의 수(1~8)입니다. |
 | `workerTimeoutMinutes` | `30` | worker 하나의 제한 시간입니다. |
-| `plannerTimeoutMinutes` | `15` | planner 라운드 하나의 제한 시간입니다. |
+| `plannerTimeoutMinutes` | `15` | planner 라운드 하나의 제한 시간입니다. 라운드는 제한 시간을 전달받고, 끝나기 1분 전부터 도구의 응답으로 안내를 받습니다. |
+| `plannerHeartbeatMinutes` | `10` | worker가 실행 중인데 이 시간(분) 동안 변화가 없으면 planner 라운드를 시작하여 worker의 상태를 살핍니다. `0`이면 사용하지 않습니다. |
 | `workerWebTools` | `true` | worker에게 `websearch`와 `webfetch`를 줄지 정합니다. |
 | `sandbox` | `true` | `false`이면 샌드박스 없이 run을 시작합니다. |
 | `outputLanguage` | `"auto"` | 기록과 보고서를 작성할 언어입니다. |
-| `pauseOnProviderError` | `true` | planner나 worker의 모델 API 요청이 실패하면 3회까지 재시도한 뒤 run을 일시 정지합니다. `false`이면 실패한 worker의 처리를 planner에게 맡깁니다. |
+| `pauseOnProviderError` | `true` | planner나 worker의 모델 API 요청이 실패하면 3회까지 재시도한 뒤 run을 일시 정지합니다. `false`이면 실패한 worker의 처리를 planner에게 맡기고, 실패한 planner 라운드는 잠시 뒤에 다시 시도합니다. |
 | `ghidraServer` | 자동 탐색 | GhidraMCP 서버의 소켓 경로 또는 `http://` URL입니다. 생략하면 `$XDG_RUNTIME_DIR/ghidra-mcp/`의 소켓을 사용합니다. |
 | `ghidraCallTimeoutSeconds` | `300` | worker의 Ghidra 호출 하나의 제한 시간(초)입니다. |
 | `panelShortcut` | `"ctrl+]"` | TUI에서 제어판을 여는 키입니다. opencode의 키 표기를 따르며(예: `"ctrl+g"`, `"<leader>z"`), `"none"`이면 키 없이 명령 팔레트로만 엽니다. 터미널이나 tmux가 `ctrl+]`를 가로채면 다른 키를 지정합니다. |
@@ -158,6 +184,7 @@ thinking 수준을 생략한 경우에는 다음 값이 적용됩니다.
 
 ```bash
 npm run typecheck
+npx tsc --noEmit -p web                    # 웹 UI의 타입 검사
 npm test                                   # 샌드박스 테스트는 bubblewrap, socat, curl이 필요합니다
 sh e2e/setup.sh /tmp/ocsec-e2e/t1          # 점검 대상(노트 API)과 작업 디렉토리 준비
 node e2e/pause-resume.mjs /tmp/ocsec-e2e/t1      # 실제 모델을 호출하는 종단 간 확인

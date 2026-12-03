@@ -32,11 +32,11 @@ export interface RunStatus {
 	run: RunSummary;
 	enforcement: { sandbox: "enforced" | "disabled" | null; sandbox_reason: string | null; policy_version: number | null; http_inspection: boolean; refused: number };
 	counts: { running: number; queued: number; attention: number; critical_high: number };
-	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); empty before the first reply. */
-	models: { planner: string | null; workers: string[] };
+	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); a model chosen since then is shown instead. */
+	models: { planner: string | null; front?: string | null; workers: string[] };
 	/** Why the run is paused (null when it is not): `failure` when the model API failed and opencode-security paused it. */
 	pause: { reason: string; failure: boolean; at: string } | null;
-	/** Calls waiting for the user's answer in opencode (ask a question, approve rules, log in). */
+	/** What waits for the user's answer in opencode (a question, rules to approve): open calls, and requests of the planner (negative ids). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }
 
@@ -126,7 +126,8 @@ export interface Usage {
 }
 
 export interface UsageShare extends Usage {
-	actor: "planner" | "worker";
+	/** "front": the user's opencode session, which scopes the run and answers the user while the planner's rounds run. */
+	actor: "front" | "planner" | "worker";
 	intent_id: number | null;
 	title: string | null;
 	live: boolean;
@@ -144,6 +145,8 @@ export interface Overview {
 		recorded: boolean;
 		total: Usage;
 		planner: Usage;
+		/** The front session's replies; absent or zero in runs recorded before it was counted apart. */
+		front?: Usage;
 		workers: Usage;
 		/** Most expensive first; a running worker with no reply yet is listed at zero. */
 		shares: UsageShare[];
@@ -165,7 +168,8 @@ export interface ActivityItem {
 	source: "activity" | "event";
 	id: number;
 	at: string;
-	actor: "planner" | "worker" | "user" | "system";
+	/** "front": the user's opencode session (it scopes the run and answers the user); "planner": the planner's rounds. */
+	actor: "planner" | "worker" | "user" | "system" | "front";
 	intent_id: number | null;
 	kind: string;
 	tool: string | null;

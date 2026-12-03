@@ -1,6 +1,6 @@
 // Run management: model usage per run and deleting a run with everything it produced
 // (docs/DESIGN.md §19).
-import { type Db, nowIso, transaction } from "./db.ts";
+import { type Db, nowIso, parseJson, transaction } from "./db.ts";
 import { getRun, type RunRow, type RunStatus } from "./store.ts";
 
 // ── usage ─────────────────────────────────────────────────────────
@@ -41,7 +41,11 @@ function write(db: Db, runId: number, source: string, intentId: number | null, u
 	).run(runId, source, intentId, u.input, u.output, u.cacheRead, u.cacheWrite, u.cost, u.turns, nowIso(), model ?? null);
 }
 
-/** Add one model reply to a usage record: "planner" for planner rounds and the front session, "worker:<session>" for a worker. */
+/**
+ * Add one model reply to a usage record: "planner" for planner rounds, "front" for the front session
+ * (the user's opencode session, which scopes the run and answers the user), "worker:<session>" for a
+ * worker. Runs from before schema v12 have no "front" record: its replies were counted as the planner's.
+ */
 export function addUsage(db: Db, runId: number, source: string, intentId: number | null, u: Usage, model?: string): void {
 	write(db, runId, source, intentId, u, true, model);
 }
@@ -51,8 +55,9 @@ export function addPlannerUsage(db: Db, runId: number, u: Usage, model?: string)
 	write(db, runId, "planner", null, u, true, model);
 }
 
+/** Usage per actor: the front session, the planner, and each worker (intent) with all its sessions. */
 export interface UsageShare {
-	actor: "planner" | "worker";
+	actor: "front" | "planner" | "worker";
 	intent_id: number | null;
 	usage: Usage;
 	/** Counted from the worker's live record: the worker has not ended yet. */
@@ -64,13 +69,13 @@ export function usageShares(db: Db, runId: number): UsageShare[] {
 	const rows = db.prepare("SELECT * FROM run_usage WHERE run_id = ?").all(runId) as Array<Record<string, any>>;
 	const by = new Map<string, UsageShare>();
 	for (const r of rows) {
-		const planner = r.source === "planner";
-		const key = planner ? "planner" : `intent:${r.intent_id ?? r.source}`;
+		const planner = r.source === "planner" || r.source === "front";
+		const key = planner ? r.source : `intent:${r.intent_id ?? r.source}`;
 		const u: Usage = { input: r.input, output: r.output, cacheRead: r.cache_read, cacheWrite: r.cache_write, cost: r.cost, turns: r.turns };
 		const was = by.get(key);
 		const live = String(r.source).startsWith("live:");
 		by.set(key, {
-			actor: planner ? "planner" : "worker",
+			actor: planner ? (r.source as "planner" | "front") : "worker",
 			intent_id: planner ? null : (r.intent_id ?? null),
 			usage: was ? sum(was.usage, u) : u,
 			live: (was?.live ?? false) || live,
@@ -82,26 +87,82 @@ export function usageShares(db: Db, runId: number): UsageShare[] {
 
 /** The models a run's replies came from (schema v9); empty for runs recorded before that. */
 export interface RunModels {
-	/** The model of the planner's latest reply. */
+	/** The model of the planner's latest round. */
 	planner: string | null;
+	/** The model of the front session's latest reply; null in runs from before schema v12. */
+	front: string | null;
 	/** The models of the workers running now, or of the workers that ran last when none does; latest reply first. */
 	workers: string[];
 }
 
+/**
+ * The models the next planner round and the next worker of a run will use, with the time each was
+ * chosen. Recorded when the engine takes the run up and whenever it resolves a model for a round or a
+ * worker, so a reader sees a change (other settings, another model in the front session) before the
+ * first reply of the new model.
+ */
+export interface SelectedModels {
+	planner?: string;
+	planner_at?: string;
+	worker?: string;
+	worker_at?: string;
+}
+
+const selectedKey = (runId: number) => `run_models:${runId}`;
+
+export function selectedModels(db: Db, runId: number): SelectedModels {
+	const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(selectedKey(runId)) as { value: string } | undefined;
+	return row ? parseJson<SelectedModels>(row.value, {}) : {};
+}
+
+/**
+ * Record the models chosen for the run's next replies. A role that is not named keeps what is recorded,
+ * and a role keeps its time while its model stays the same. Returns whether anything changed.
+ */
+export function setSelectedModels(db: Db, runId: number, chosen: { planner?: string | undefined; worker?: string | undefined }): boolean {
+	if (!getRun(db, runId)) return false;
+	const before = selectedModels(db, runId);
+	const now = nowIso();
+	const after: SelectedModels = { ...before };
+	for (const role of ["planner", "worker"] as const) {
+		const model = chosen[role];
+		if (!model || before[role] === model) continue;
+		after[role] = model;
+		after[`${role}_at`] = now;
+	}
+	if (JSON.stringify(after) === JSON.stringify(before)) return false;
+	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(selectedKey(runId), JSON.stringify(after));
+	return true;
+}
+
+const isSession = (source: unknown) => source === "planner" || source === "front";
+
 export function runModels(db: Db, runId: number): RunModels {
 	const rows = (db.prepare("SELECT * FROM run_usage WHERE run_id = ? ORDER BY updated_at DESC").all(runId) as Array<Record<string, any>>).filter((r) => typeof r.model === "string" && r.model);
-	const workers = rows.filter((r) => r.source !== "planner");
+	const workers = rows.filter((r) => !isSession(r.source));
 	const live = workers.filter((r) => String(r.source).startsWith("live:"));
-	// Without a running worker, the latest worker's model is the one a new worker would most likely use.
-	const shown = live.length ? live : workers.slice(0, 1);
-	return { planner: (rows.find((r) => r.source === "planner")?.model as string | undefined) ?? null, workers: [...new Set(shown.map((r) => r.model as string))] };
+	const planner = rows.find((r) => r.source === "planner");
+	// A model chosen after the latest reply is the one the next reply comes from; shown while the run can still go on.
+	const run = getRun(db, runId);
+	const chosen = run && !run.ended_at ? selectedModels(db, runId) : {};
+	const newer = (at: string | undefined, reply: Record<string, any> | undefined) => !!at && (!reply || at > String(reply.updated_at));
+	// Without a running worker, the model chosen since, or else the latest worker's, is the one a new worker would most likely use.
+	const shown = live.length ? live.map((r) => r.model as string) : chosen.worker && newer(chosen.worker_at, workers[0]) ? [chosen.worker] : workers.slice(0, 1).map((r) => r.model as string);
+	return {
+		planner: chosen.planner && newer(chosen.planner_at, planner) ? chosen.planner : ((planner?.model as string | undefined) ?? null),
+		front: (rows.find((r) => r.source === "front")?.model as string | undefined) ?? null,
+		workers: [...new Set(shown)],
+	};
 }
 
 export interface RunUsage {
 	/** False for runs from before usage was recorded (schema v3). */
 	recorded: boolean;
 	total: Usage;
+	/** The planner's rounds. */
 	planner: Usage;
+	/** The front session's replies; zero in runs from before schema v12. */
+	front: Usage;
 	workers: Usage;
 	workerSessions: number;
 	/** Worker sessions still running whose count so far is included. */
@@ -111,14 +172,16 @@ export interface RunUsage {
 export function runUsage(db: Db, runId: number): RunUsage {
 	const rows = db.prepare("SELECT * FROM run_usage WHERE run_id = ?").all(runId) as Array<Record<string, any>>;
 	let planner = ZERO_USAGE;
+	let front = ZERO_USAGE;
 	let workers = ZERO_USAGE;
 	for (const r of rows) {
 		const u: Usage = { input: r.input, output: r.output, cacheRead: r.cache_read, cacheWrite: r.cache_write, cost: r.cost, turns: r.turns };
 		if (r.source === "planner") planner = sum(planner, u);
+		else if (r.source === "front") front = sum(front, u);
 		else workers = sum(workers, u);
 	}
 	const live = rows.filter((r) => String(r.source).startsWith("live:")).length;
-	return { recorded: rows.length > 0, total: sum(planner, workers), planner, workers, workerSessions: rows.filter((r) => r.source !== "planner").length, liveSessions: live };
+	return { recorded: rows.length > 0, total: sum(sum(planner, front), workers), planner, front, workers, workerSessions: rows.filter((r) => !isSession(r.source)).length, liveSessions: live };
 }
 
 // ── listing ───────────────────────────────────────────────────────
@@ -229,6 +292,7 @@ export function deleteRun(db: Db, runId: number): DeletedRun {
 		).run(runId, runId);
 		db.prepare("DELETE FROM runs WHERE id = ?").run(runId);
 		db.prepare("DELETE FROM meta WHERE key = ?").run(`run_language:${runId}`);
+		db.prepare("DELETE FROM meta WHERE key = ?").run(selectedKey(runId));
 		return { ...preview, components: removable.length };
 	});
 }

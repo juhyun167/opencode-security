@@ -2,11 +2,12 @@
 // left; the Activity conversation on the right, from the top bar to the bottom of the window.
 // Cards answer, in order: what was found and how bad, how well established, what needs a look, what
 // kinds of weakness, how much was covered, which goals are met, where in the target, and how the work went.
+import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ActivityPane, type Channel } from "./activity.tsx";
 import { useResource } from "./client.ts";
 import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
-import { categoryName, clock, duration, localTime, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
+import { categoryName, clock, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
@@ -373,9 +374,9 @@ function useGrowth(value: number): { delta: number; key: number } {
 	return shown;
 }
 
-/** The planner, then running workers (their counts move), then the rest most expensive first. */
+/** The planner and the front session, then running workers (their counts move), then the rest most expensive first. */
 function order(shares: Overview["usage"]["shares"]) {
-	const rank = (s: Overview["usage"]["shares"][number]) => (s.actor === "planner" ? 0 : s.live ? 1 : 2);
+	const rank = (s: Overview["usage"]["shares"][number]) => (s.actor === "planner" ? 0 : s.actor === "front" ? 1 : s.live ? 2 : 3);
 	return [...shares].sort((a, b) => rank(a) - rank(b) || b.cost - a.cost);
 }
 
@@ -464,9 +465,11 @@ function UsageCard({ o, now }: { o: Overview; now: number }) {
 								)}
 							</div>
 							<Split
-								label={`Planner ${dollars(u.planner.cost)}, workers ${dollars(u.workers.cost)}`}
+								label={`Planner ${dollars(u.planner.cost)}, ${u.front?.turns ? `front session ${dollars(u.front.cost)}, ` : ""}workers ${dollars(u.workers.cost)}`}
 								parts={[
 									{ n: u.planner.cost, name: "Planner", value: dollars(u.planner.cost), tone: "a" },
+									// The user's opencode session; runs recorded before it was counted apart have none.
+									...(u.front?.turns ? [{ n: u.front.cost, name: "Front session", value: dollars(u.front.cost), tone: "c" as const }] : []),
 									{ n: u.workers.cost, name: "Workers", value: dollars(u.workers.cost), tone: "b" },
 								]}
 							/>
@@ -527,17 +530,18 @@ function UsageCard({ o, now }: { o: Overview; now: number }) {
 								<span>Tokens</span>
 								<span>Cost</span>
 							</div>
-							<ul class="use__rows" tabIndex={0} aria-label="Usage by planner and worker">
+							<ul class="use__rows" tabIndex={0} aria-label="Usage by planner, front session, and worker">
 								{order(u.shares).map((s) => {
 									const i = s.intent_id === null ? undefined : byId.get(s.intent_id);
-									const time = s.actor === "planner" ? runTime(o.run, now) : i?.started_at ? duration(i.started_at, i.ended_at, now) : "";
+									const session = s.actor !== "worker";
+									const time = session ? runTime(o.run, now) : i?.started_at ? duration(i.started_at, i.ended_at, now) : "";
 									const t = s.input + s.output + s.cacheRead + s.cacheWrite;
 									return (
-										<li key={s.intent_id ?? "planner"} class={`use__cols use__row${s.actor === "planner" ? " use__row--planner" : ""}${s.live ? " use__row--live" : ""}`}>
+										<li key={s.intent_id ?? s.actor} class={`use__cols use__row${session ? " use__row--planner" : ""}${s.live ? " use__row--live" : ""}`}>
 											<span class="use__who">
 												{s.live && <Spinner title="Running: counted after each reply" />}
-												<b>{s.actor === "planner" ? "Planner" : `Worker #${s.intent_id}`}</b>
-												<span>{s.actor === "planner" ? plural(s.turns, "reply", "replies") : (s.title ?? "")}</span>
+												<b>{s.actor === "planner" ? "Planner" : s.actor === "front" ? "Front session" : `Worker #${s.intent_id}`}</b>
+												<span>{session ? plural(s.turns, "reply", "replies") : (s.title ?? "")}</span>
 											</span>
 											<span class="use__bar" aria-hidden="true">
 												<i style={{ width: `${Math.max(s.cost ? 2 : 0, (s.cost / max) * 100)}%` }} />
@@ -773,6 +777,51 @@ function barClass(i: IntentBrief): string {
 	return "tl__bar--ended";
 }
 
+/** How far the hover card sits from the pointer, and from the edges of the window. */
+const TIP_GAP = 12;
+
+/**
+ * What a row of the timeline is, at a readable size: the card follows the pointer, to its lower right,
+ * and turns to the other side at the edges of the window. It is put in the body, so no card clips it.
+ */
+function IntentTip({ i, now, point }: { i: IntentBrief; now: number; point: { x: number; y: number } }) {
+	const el = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const tip = el.current;
+		if (!tip) return;
+		const { offsetWidth: w, offsetHeight: h } = tip;
+		const right = point.x + TIP_GAP + w <= innerWidth - TIP_GAP;
+		const below = point.y + TIP_GAP + h <= innerHeight - TIP_GAP;
+		const x = right ? point.x + TIP_GAP : Math.max(TIP_GAP, point.x - TIP_GAP - w);
+		const y = below ? point.y + TIP_GAP : Math.max(TIP_GAP, point.y - TIP_GAP - h);
+		tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+	});
+	const method = i.method ? (METHOD_NAME[i.method] ?? i.method.replace(/_/g, " ")) : null;
+	return createPortal(
+		<div class="tip" ref={el} role="tooltip" id="tl-tip">
+			<p class="tip__title">
+				<span class="tip__id num">#{i.id}</span>
+				{i.title}
+			</p>
+			<p class="tip__meta">
+				<StatusTag kind="intent" status={i.state} label={i.attention && i.state === "running" ? "running, needs a look" : i.state} />
+				{i.started_at && <span class="num">{duration(i.started_at, i.ended_at, now)}</span>}
+				{method && <span>{method}</span>}
+			</p>
+			{i.findings && (
+				<p class="tip__meta">
+					<span class={`sq sevfill--${i.findings.worst}`} aria-hidden="true" />
+					<span>
+						<b class="num">{i.findings.count}</b> {i.findings.count === 1 ? "finding" : "findings"}, worst {SEVERITY_NAME[i.findings.worst]}
+					</span>
+				</p>
+			)}
+			{i.summary && <p class="tip__summary">{i.summary}</p>}
+		</div>,
+		document.body,
+	);
+}
+
 function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (id: number) => void; onHover: (id: number | undefined) => void; linked: number[] }) {
 	const { o, now, channel, onPick, onHover, linked } = props;
 	const { from, to, at } = span(o, now);
@@ -788,6 +837,9 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 		opened.current = true;
 		el.scrollTop = el.scrollHeight;
 	}, [rows.length]);
+	// The row under the pointer (or the one the keyboard is on) and where its card goes.
+	const [tip, setTip] = useState<{ id: number; x: number; y: number }>();
+	const tipped = tip && rows.find((i) => i.id === tip.id);
 	const note = `${plural(o.intents.length, "intent")} · ${done} done${o.activity.recorded ? ` · ${plural(o.activity.commands, "command")}` : ""}`;
 	return (
 		<Card title="Work" note={note} span={12}>
@@ -795,7 +847,13 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 				{!rows.length ? (
 					<p class="card__empty--plain">No intent has started yet.</p>
 				) : (
-					<div class="timeline" onMouseLeave={() => onHover(undefined)}>
+					<div
+						class="timeline"
+						onMouseLeave={() => {
+							onHover(undefined);
+							setTip(undefined);
+						}}
+					>
 						<div class={`timeline__rows${rows.length > TIMELINE_ROWS ? " timeline__rows--scroll" : ""}`} role="list" ref={list} tabIndex={rows.length > TIMELINE_ROWS ? 0 : undefined} aria-label="Intents over time">
 							{rows.map((i, n) => {
 								const start = at(Date.parse(i.started_at!));
@@ -808,7 +866,16 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 										class={`tl${channel === i.id ? " tl--on" : ""}${linked.includes(i.id) ? " tl--linked" : ""}`}
 										onClick={() => onPick(i.id)}
 										onMouseEnter={() => onHover(i.id)}
-										title={`#${i.id} ${i.title}: ${i.state}${i.summary ? `, ${i.summary}` : ""}. Show its activity.`}
+										onMouseMove={(e) => setTip({ id: i.id, x: e.clientX, y: e.clientY })}
+										onFocus={(e) => {
+											// From the keyboard there is no pointer: the card goes under the row's label.
+											if (!e.currentTarget.matches(":focus-visible")) return;
+											const r = e.currentTarget.getBoundingClientRect();
+											setTip({ id: i.id, x: r.left, y: r.bottom - TIP_GAP / 2 });
+										}}
+										onBlur={() => setTip(undefined)}
+										aria-describedby={tip?.id === i.id ? "tl-tip" : undefined}
+										aria-label={`#${i.id} ${i.title}: ${i.state}. Show its activity.`}
 									>
 										<span class="tl__label">
 											<span class="tl__id num">#{i.id}</span>
@@ -846,6 +913,7 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 						</div>
 					</div>
 				)}
+				{tip && tipped && <IntentTip i={tipped} now={now} point={tip} />}
 				{o.intents.length > rows.length && <p class="small muted">{plural(o.intents.length - rows.length, "intent")} not started yet.</p>}
 			</div>
 		</Card>

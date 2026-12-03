@@ -275,6 +275,7 @@ function usageSummary(db: Db, runId: number, usage: RunUsage, intents: Array<{ i
 		recorded: usage.recorded,
 		total: usage.total,
 		planner: usage.planner,
+		front: usage.front,
 		workers: usage.workers,
 		shares,
 		live: shares.filter((s) => s.live).length,
@@ -408,20 +409,37 @@ function componentMap(db: Db, runId: number, intents: Array<{ iid: number; state
 	return { nodes, edges };
 }
 
-/** Calls of the planner or a worker that wait for the user's answer right now. */
+/** What a request of the planner that waits for the user is shown as: the tool that asks for that kind of answer. */
+const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", questions: "ask_user_question" };
+
+/**
+ * What waits for the user's answer right now: open calls of the front session or a worker, and requests
+ * of the planner. A planner round does not wait for its requests (its call ends at once and a later
+ * round is told the answer), so they are read from the requests themselves; their ids are negative to
+ * stay apart from the calls'.
+ */
 function waitingForUser(db: Db, runId: number) {
-	if (!hasActivityTable(db)) return [];
-	const tools = USER_WAIT_TOOLS.map((t) => `'${t}'`).join(",");
-	return (
-		db.prepare(`SELECT id, tool, actor, intent_id, summary, at FROM run_activity WHERE run_id = ? AND state = 'running' AND tool IN (${tools}) ORDER BY id`).all(runId) as Array<{
+	type Waiting = { id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string };
+	const requests: Waiting[] = [];
+	const run = getRun(db, runId);
+	if (run && !run.ended_at && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_requests'").get())
+		for (const r of db.prepare("SELECT id, kind, title, created_at FROM user_requests WHERE run_id = ? AND state = 'pending' AND asked_by = 'planner' ORDER BY id").all(runId) as Array<{
 			id: number;
-			tool: string;
-			actor: string;
-			intent_id: number | null;
-			summary: string;
-			at: string;
-		}>
-	).map((w) => ({ id: w.id, tool: w.tool, actor: w.actor, intent_id: num(db, w.intent_id), summary: w.summary, at: w.at }));
+			kind: string;
+			title: string;
+			created_at: string;
+		}>)
+			requests.push({ id: -r.id, tool: REQUEST_TOOLS[r.kind] ?? "request_user_decision", actor: "planner", intent_id: null, summary: r.title, at: r.created_at });
+	const calls: Waiting[] = [];
+	if (hasActivityTable(db)) {
+		const tools = USER_WAIT_TOOLS.map((t) => `'${t}'`).join(",");
+		for (const w of db.prepare(`SELECT id, tool, actor, intent_id, summary, at FROM run_activity WHERE run_id = ? AND state = 'running' AND tool IN (${tools}) ORDER BY id`).all(runId) as Waiting[]) {
+			// The front session presenting a policy request of the planner (request_id) is that request, already listed.
+			if (w.actor !== "worker" && w.tool === "request_policy_approval" && /^request #\d+/.test(w.summary) && requests.some((r) => r.tool === w.tool)) continue;
+			calls.push({ id: w.id, tool: w.tool, actor: w.actor, intent_id: num(db, w.intent_id), summary: w.summary, at: w.at });
+		}
+	}
+	return [...calls, ...requests].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
 function hasActivityTable(db: Db): boolean {
@@ -670,11 +688,12 @@ export function refusal(db: Db, runId: number, id: number) {
 		commands = db
 			.prepare(
 				`SELECT id, summary, detail, state, at FROM run_activity
-				 WHERE run_id = ? AND kind = 'tool' AND state = 'error' AND actor = ? AND COALESCE(intent_id, 0) = ? AND at BETWEEN ? AND ?
+				 WHERE run_id = ? AND kind = 'tool' AND state = 'error' AND actor IN (?, ?) AND COALESCE(intent_id, 0) = ? AND at BETWEEN ? AND ?
 				   AND (${match})${method}
 				 ORDER BY at LIMIT 8`,
 			)
-			.all(runId, b.actor, b.intent_id, shift(b.first_at, -90), shift(b.last_at, 90), ...names.flatMap((n) => [like(n), like(n)])) as typeof commands;
+			// A refusal recorded for "planner" without an intent is the front session's command (the planner has no shell).
+			.all(runId, b.actor, b.actor === "planner" ? "front" : b.actor, b.intent_id, shift(b.first_at, -90), shift(b.last_at, 90), ...names.flatMap((n) => [like(n), like(n)])) as typeof commands;
 	}
 	return {
 		...blockBrief(db, b, titles),

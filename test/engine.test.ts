@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_CONFIG, type SecurityConfig } from "../src/config.ts";
 import { frontSession, getRequest, listNotes, liveBinding, pendingRequests, answerRequest } from "../src/core/ext.ts";
+import { insertActivity } from "../src/core/activity.ts";
+import { runOverview } from "../src/core/overview.ts";
+import { runModels, runUsage, usageShares } from "../src/core/runs.ts";
+import { runStatus } from "../src/web/api.ts";
 import { addIntents, completeIntent, defineRun, getRun, intentCounts, isPaused, listGoals, listIntents, proveGoal, recordFacts } from "../src/core/store.ts";
 import { Engine, type EngineHost, type SidecarBinding } from "../src/engine/engine.ts";
 import { accessOf, callTool, SECURITY_TOOLS, toolsFor, type CallContext } from "../src/tools/registry.ts";
@@ -13,7 +17,7 @@ import { confirm, tempDb } from "./helpers.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function setup(overrides: Partial<SecurityConfig> = {}) {
+function setup(overrides: Partial<SecurityConfig> = {}, failedRoundRetryMs = 20) {
 	const t = tempDb();
 	const sessions: Array<{ id: string; role: string; title: string; model?: unknown; prompts: string[]; interrupted: number }> = [];
 	const front: string[] = [];
@@ -44,7 +48,7 @@ function setup(overrides: Partial<SecurityConfig> = {}) {
 		releaseFront: (id) => released.push(id),
 	};
 	const config = { ...DEFAULT_CONFIG, wakeDebounceMs: 0, maxWorkers: 2, ...overrides };
-	const engine = new Engine({ cwd: t.dir, db: () => t.db, host, config: () => config });
+	const engine = new Engine({ cwd: t.dir, db: () => t.db, host, config: () => config, failedRoundRetryMs });
 	const call = (sessionId: string, name: string, args: unknown, ask?: CallContext["ask"]) => {
 		const binding = getBinding(t.db, sessionId)!;
 		const tool = SECURITY_TOOLS.find((x) => x.name === name)!;
@@ -156,7 +160,10 @@ test("pause holds the workers and the round; resume continues them in their sess
 		assert.equal(s.sessions.filter((x) => x.role === "worker").length, 1, "the worker continues in its session");
 		const round2 = s.sessions.filter((x) => x.role === "planner")[1]!;
 		assert.match(round2.prompts[0]!, /held, not failed/);
-		assert.match(round2.prompts[0]!, /The user's message: go on/);
+		// what the user says with resume is kept as a direction: later rounds read it too
+		assert.match(round2.prompts[0]!, /The user gave a direction with it \(hint #1\): go on/);
+		assert.deepEqual(listNotes(s.t.db, run.id).map((n) => [n.kind, n.text]), [["hint", "go on"]]);
+		assert.deepEqual(runOverview(s.t.db, run.id).user_hints, [{ id: 1, text: "go on" }], "the front session finds the hint's number in the run state");
 	} finally {
 		s.t.cleanup();
 	}
@@ -298,6 +305,148 @@ test("stop ends the run with a partial report; continue reopens it for what the 
 		await sleep(30);
 		assert.match(s.sessions.at(-1)!.prompts[0]!, /continued this run after it was stopped/);
 		assert.equal(accessOf(s.t.db, getBinding(s.t.db, "front2")!), "front:attending");
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+/** A run with one running worker, whose first round has ended. */
+async function working(s: ReturnType<typeof setup>) {
+	const run = await scoped(s);
+	const round1 = s.sessions[0]!;
+	const added = JSON.parse(await s.call(round1.id, "add_intents", { intents: [{ title: "Survey", objective: "Map the handlers", done_when: "mapped", method: "source_review" }] }));
+	await s.call(round1.id, "dispatch_intents", { intent_ids: added.ids });
+	await s.engine.onSessionEnd(round1.id);
+	return { run, worker: s.sessions.find((x) => x.role === "worker")! };
+}
+const planners = (s: ReturnType<typeof setup>) => s.sessions.filter((x) => x.role === "planner");
+
+test("a failed round is tried again after a wait and told the same changes; after three failures the user is told", async () => {
+	const s = setup({ pauseOnProviderError: false }, 60);
+	try {
+		const { run, worker } = await working(s);
+		await s.call(worker.id, "complete_intent", { outcome: "done", summary: "Mapped." });
+		await s.engine.onSessionEnd(worker.id);
+		await sleep(20);
+		const round2 = planners(s)[1]!;
+		assert.match(round2.prompts[0]!, /intent #1 "Survey" -> done/);
+		await s.engine.onSessionFailed(round2.id, "HTTP 502: bad gateway");
+		await sleep(20);
+		assert.equal(planners(s).length, 2, "the next round waits; it does not start at once");
+		await sleep(80);
+		const round3 = planners(s)[2]!;
+		assert.match(round3.prompts[0]!, /intent #1 "Survey" -> done/, "what the failed round was told is told again");
+		assert.equal(getRun(s.t.db, run.id)!.status, "active");
+		await s.engine.onSessionFailed(round3.id, "HTTP 502: bad gateway");
+		await sleep(100);
+		await s.engine.onSessionFailed(planners(s)[3]!.id, "HTTP 502: bad gateway");
+		await sleep(100);
+		assert.equal(planners(s).length, 4, "no further round is tried after three failures in a row");
+		assert.equal(getRun(s.t.db, run.id)!.status, "needs_attention");
+		assert.match(s.front.at(-1)!, /the planner's rounds failed several times in a row \(the model API failed for the planner: HTTP 502: bad gateway\)/);
+		// a direction of the user starts the planner again, with the changes it still has not acted on
+		await s.call("front", "add_hint", { text: "Try again now." });
+		await sleep(20);
+		assert.match(planners(s)[4]!.prompts[0]!, /intent #1 "Survey" -> done/);
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+test("a round stopped by a pause, or by a failure that pauses the run, is told its changes again after resume", async () => {
+	for (const how of ["pause", "failure"] as const) {
+		const s = setup();
+		try {
+			const { run, worker } = await working(s);
+			await s.call(worker.id, "complete_intent", { outcome: "done", summary: "Mapped." });
+			await s.engine.onSessionEnd(worker.id);
+			await sleep(20);
+			const round2 = planners(s)[1]!;
+			assert.match(round2.prompts[0]!, /intent #1 "Survey" -> done/);
+			if (how === "pause") {
+				await s.engine.pause("user", "by the user");
+				await s.engine.onSessionInterrupted(round2.id);
+				assert.equal(round2.interrupted, 1);
+			} else await s.engine.onSessionFailed(round2.id, "overloaded_error");
+			assert.ok(isPaused(getRun(s.t.db, run.id)));
+			await s.engine.resume("front");
+			await sleep(20);
+			const round3 = planners(s)[2]!;
+			assert.match(round3.prompts[0]!, /paused and the user resumed it/);
+			assert.match(round3.prompts[0]!, /intent #1 "Survey" -> done/, `${how}: the changes of the stopped round are not lost`);
+		} finally {
+			s.t.cleanup();
+		}
+	}
+});
+
+test("while workers run and nothing changes, a round looks at them from time to time", async () => {
+	const s = setup({ plannerHeartbeatMinutes: 0.0005 });
+	try {
+		await working(s);
+		assert.equal(planners(s).length, 1);
+		await sleep(80);
+		assert.equal(planners(s).length, 2);
+		assert.match(planners(s)[1]!.prompts[0]!, /periodic check: look at running intents that need attention/);
+		await s.engine.pause("user", "by the user");
+		await sleep(80);
+		assert.equal(planners(s).length, 2, "no round starts while the run is paused");
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+test("a round is told how long it has, and its tools say so when it is about to be stopped", async () => {
+	const s = setup({ plannerTimeoutMinutes: 0.002 });
+	try {
+		await scoped(s);
+		const round1 = s.sessions[0]!;
+		assert.match(round1.prompts[0]!, /the round is stopped after 0\.002 min/);
+		assert.doesNotMatch(await s.call(round1.id, "add_note", { text: "An early note of the round." }), /stopped in under a minute/);
+		await sleep(70);
+		assert.match(await s.call(round1.id, "add_note", { text: "A late note of the round." }), /This round is stopped in under a minute/);
+		assert.doesNotMatch(await s.call("front", "run_overview", {}), /stopped in under a minute/, "only the planner's round is told");
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+test("the front session's replies are counted apart from the planner's, and a chosen model shows before its first reply", async () => {
+	const s = setup({ workerModel: "anthropic/claude-sonnet-5-5" });
+	try {
+		const run = await scoped(s);
+		const round1 = s.sessions[0]!;
+		assert.deepEqual(runModels(s.t.db, run.id), { planner: "anthropic/claude-haiku-5-5", front: null, workers: ["anthropic/claude-sonnet-5-5"] }, "the models the next replies come from");
+		const u = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.5, turns: 1 };
+		s.engine.recordUsage("front", u, "anthropic/claude-opus-5-5");
+		s.engine.recordUsage(round1.id, { ...u, cost: 0.25 }, "anthropic/claude-haiku-5-5");
+		const usage = runUsage(s.t.db, run.id);
+		assert.deepEqual([usage.front.cost, usage.planner.cost, usage.workers.cost, usage.total.cost, usage.workerSessions], [0.5, 0.25, 0, 0.75, 0]);
+		assert.deepEqual(usageShares(s.t.db, run.id).map((x) => x.actor), ["front", "planner"]);
+		assert.equal(runModels(s.t.db, run.id).front, "anthropic/claude-opus-5-5");
+		// the activity record names the front session too
+		insertActivity(s.t.db, { run_id: run.id, intent_id: null, actor: "front", kind: "say", summary: "The review has started." });
+		assert.equal((s.t.db.prepare("SELECT actor FROM run_activity WHERE run_id = ?").get(run.id) as { actor: string }).actor, "front");
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+test("the web UI lists the planner's pending requests as waiting for the user", async () => {
+	const s = setup();
+	try {
+		const run = await scoped(s);
+		const round1 = s.sessions[0]!;
+		assert.deepEqual(runStatus(s.t.db, run.id).waiting, []);
+		const asked = JSON.parse(await s.call(round1.id, "request_user_decision", { question: "No direction remains for the goal. Abandon it?", options: [{ label: "Abandon the goal" }, { label: "Keep trying" }], goal_ids: [1] }));
+		const policy = JSON.parse(await s.call(round1.id, "request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "localhost", ports: "9090" }], reason: "the admin port" }));
+		// the front session presenting the planner's policy request is that request, not a second one
+		insertActivity(s.t.db, { run_id: run.id, intent_id: null, actor: "front", kind: "tool", tool: "request_policy_approval", summary: `request #${policy.request_id}`, state: "running" });
+		const waiting = runStatus(s.t.db, run.id).waiting;
+		assert.deepEqual(waiting.map((w) => [w.id, w.tool, w.actor]), [[-asked.request_id, "request_user_decision", "planner"], [-policy.request_id, "request_policy_approval", "planner"]]);
+		assert.match(waiting[0]!.summary, /No direction remains/);
+		answerRequest(s.t.db, asked.request_id, { choice: "Keep trying" }, "cli");
+		assert.deepEqual(runStatus(s.t.db, run.id).waiting.map((w) => w.id), [-policy.request_id]);
 	} finally {
 		s.t.cleanup();
 	}

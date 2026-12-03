@@ -838,7 +838,7 @@ export default Plugin.define({
 			if (!binding) return undefined;
 			let r = recorders.get(sessionId);
 			if (!r) {
-				r = new ActivityRecorder({ db: () => records.peek(), runId: () => binding.run_id, actor: binding.role === "worker" ? "worker" : "planner", ...(binding.intent_id ? { intentId: binding.intent_id } : {}), level: () => config.activityLog });
+				r = new ActivityRecorder({ db: () => records.peek(), runId: () => binding.run_id, actor: binding.role, ...(binding.intent_id ? { intentId: binding.intent_id } : {}), level: () => config.activityLog });
 				recorders.set(sessionId, r);
 			}
 			return r;
@@ -932,7 +932,7 @@ export default Plugin.define({
 						} else if (e.type === "session.text.ended" && config.activityLog === "full") {
 							const binding = liveBinding(db, sessionId);
 							const text = String(e.data?.text ?? "").trim();
-							if (binding && text) insertActivity(db, { run_id: binding.run_id, intent_id: binding.intent_id, actor: binding.role === "worker" ? "worker" : "planner", kind: "say", summary: text.slice(0, 2000) });
+							if (binding && text) insertActivity(db, { run_id: binding.run_id, intent_id: binding.intent_id, actor: binding.role, kind: "say", summary: text.slice(0, 2000) });
 						}
 					} catch (error) {
 						log(`event ${e.type}: ${(error as Error).stack ?? error}`);

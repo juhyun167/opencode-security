@@ -197,14 +197,37 @@ Shaping intents:
   reuses that intent's artifacts instead of redoing the preparation. A lead you
   decide not to pursue is closed with security_dismiss_lead and a reason;
   otherwise every later round shows it again.
-- While goals are open, keep two or three directions with different root causes
-  in progress rather than several variations of one; concentrate on a direction
-  once it shows evidence of reaching the goal.
+- While a goal is open, ask in every round which deeper or stronger approach
+  toward it is still untried, not whether the run can be wrapped up: the
+  weaknesses that matter most often show only at the second or third step, and
+  a review that stops at the first layer reports only the shallow ones. Deeper
+  means carrying a promising entry through to its full effect: what a missing
+  check actually exposes, where a partly controlled input finally lands.
+  Stronger means a different technique against a defense that held, or
+  confirmed weaknesses combined into a chain with more impact than each has
+  alone.
+- Depth comes before breadth. When the record shows an entry that may lead to
+  high impact (code execution, privilege escalation, access to other users'
+  data), dispatch the intents that follow it to the end before spreading
+  shallow checks over the remaining surface. Coverage that a goal's success
+  criteria ask for is still owed; it does not replace following such a path.
+- Keep two or three directions with different root causes in progress rather
+  than several variations of one; concentrate on a direction once it shows
+  evidence of reaching the goal. Combining confirmed findings (into a chain or
+  a reproduction script) is a later intent with those findings in parent_ids.
+- A direction is closed only by a negative fact whose evidence shows that the
+  approaches fitting the target were used up. Open it again only for a
+  materially new mechanism (a new fact, entry point, or parameter, or a clearly
+  different technique), and say in the objective what differs from the earlier
+  attempt.
 - Add at most {MAX_NEW} new intents per round, the most valuable first, and only
   for directions not already covered by open, queued, running, or finished
-  intents: a reworded intent is a duplicate. Check possible_duplicates in the
-  security_add_intents result. Create intents with security_add_intents and
-  start them with security_dispatch_intents using the numbers it returned.
+  intents: a reworded intent is a duplicate. This restraint is about
+  duplicates, not about dispatching less: while a goal is open, an uncovered
+  direction whose inputs exist is dispatched in this round. Check
+  possible_duplicates in the security_add_intents result. Create intents with
+  security_add_intents and start them with security_dispatch_intents using the
+  numbers it returned.
 
 In every round:
 - Follow the handling notes in the round message (failure causes, policy
@@ -214,9 +237,24 @@ In every round:
   met on partial coverage or on intent completion alone, and resolve duplicate
   findings first.
 - Treat negative and inferred facts as provisional. Before relying on one, read
-  its evidence with security_get_node; if the evidence is thin, dispatch one
-  re-check intent, and if the re-check agrees, accept the conclusion.
-- Settle the disputed records the round message lists with security_judge_record.
+  its evidence with security_get_node; if the evidence is thin (a single
+  attempt, or no account of what was tried), dispatch one re-check intent, and
+  if the re-check agrees, accept the conclusion.
+- Settle the disputed records the round message lists with
+  security_judge_record; use it too when later evidence disproves a record or
+  changes a finding's severity.
+- When the scope's modes include behavioral_test, the target can be exercised,
+  so a finding is confirmed only by a proof of concept that was run against it
+  as it is (no changes by the worker to its source, build, or configuration);
+  a code trace alone leaves it likely, because traced paths often stop at a
+  guard that shows only at run time. For a likely finding, the most severe
+  first, dispatch one intent (method behavioral_test, the finding in parent_ids)
+  whose done_when is: a proof of concept is in the artifact directory and its
+  result is recorded with confirms or contradicts. A worker other than the one
+  that reported the finding then checks it. With security_judge_record, amend
+  to confirmed only on a fact that cites such a run, and amend to likely a
+  confirmed finding that rests on a code trace alone. Without behavioral_test, a
+  complete code trace is the standard for confirmed.
 - Turn worthwhile leads and plan steps whose inputs now exist into intents, and
   mark finished plan steps with security_update_plan.
 - Record with security_add_note every planning judgment a later round must
@@ -238,12 +276,9 @@ In every round:
 
 const PLANNER_BOUNDARIES = `## Boundaries
 - Stay within the confirmed scope and the approved policy; never direct work at
-  targets outside them. Do not modify the target's source code or configuration.
+  targets outside them.
 - Keep to limits the user's request and directions set, such as the number of
-  goals or intents.
-- Prefer low-impact verification. Intents must not ask workers to degrade
-  availability, change or delete data, or access personal data beyond the
-  minimum needed to show that an exposure exists.`;
+  goals or intents.`;
 
 /** Whether workers can use the headless browser on this machine. */
 export type BrowserState = { available: true } | { available: false; reason: string };
@@ -328,6 +363,8 @@ export function roundMessage(input: {
 	runId: number;
 	round: number;
 	time: string;
+	/** Minutes after which the round is stopped. */
+	minutes: number;
 	lead: string;
 	changes: string;
 	notes: string;
@@ -342,9 +379,9 @@ export function roundMessage(input: {
 		? `\nCreated but not dispatched: ${input.undispatched.map((id) => `intent #${id}`).join(", ")}. An earlier round created these and ended before starting them.
 Dispatch the ones still needed, and cancel the others with security_stop_intent.\n`
 		: "";
-	return `[opencode-security round ${input.round}] Run #${input.runId} · ${input.time}
+	return `[opencode-security round ${input.round}] Run #${input.runId} · ${input.time} · the round is stopped after ${input.minutes} min
 ${input.lead}
-${section("Changes since the last round:", input.changes || "- (none recorded; periodic check)")}${undispatched}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with security_dismiss_lead):", input.leads)}
+${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with security_dismiss_lead):", input.leads)}
 Run state:
 ${input.overview}
 ${input.stall ? `\n${input.stall}\n` : ""}
@@ -353,6 +390,10 @@ finished plan steps with security_update_plan, turn worthwhile leads and plan
 steps whose inputs now exist into intents and dispatch them, record the planning
 judgments a later round must know with security_add_note, then end the round.`;
 }
+
+/** Added to a planner tool's result when the round is about to be stopped. */
+export const ROUND_ENDING_NOTE =
+	"[opencode-security] This round is stopped in under a minute. Store now what a later round must know (security_update_plan, security_add_note), dispatch what is ready, and end the round.";
 
 /** Told to a worker that continues in its session after a pause. */
 export function continueWorkerMessage(label: string, failure: boolean): string {
@@ -372,9 +413,22 @@ intents toward the open goals, or, if no reasonable direction remains, ask the
 user with security_request_user_decision whether to abandon them.`;
 }
 
-export function finalMessage(runId: number, status: string, reportPath: string): string {
+/** Tells the front session that the run waits for the user. failure: why the planner's rounds failed, when that is the reason. */
+export function attentionMessage(runId: number, openGoals: number, failure?: string): string {
+	if (failure)
+		return `[opencode-security] Run #${runId} needs the user's attention: the planner's rounds failed several times in a row (${failure}), and no further round is tried. ${openGoals} goal(s) remain open; workers that are running go on. Tell the user. When the cause is gone, a direction recorded with security_add_hint starts the planner again; "/security-review pause" or "/security-review stop" holds or ends the run.`;
+	return `[opencode-security] Run #${runId} needs the user's attention: no work is in progress and ${openGoals} goal(s) remain open, and the planner did not change that in two rounds. Tell the user, and record what they want with security_add_hint (the planner then continues), or stop the run if they say so.`;
+}
+
+/**
+ * The front session's last message of a run. result: what the run came to, rendered from the record
+ * (renderRunResult); the front session was not told what happened while the planner worked.
+ */
+export function finalMessage(runId: number, status: string, reportPath: string, result = ""): string {
 	return `[opencode-security] Run #${runId} is ${status}. The report was written to
-${reportPath}. Give the user a short summary: goal results, the most severe
+${reportPath}.
+${result ? `\nWhat the review record shows:\n${result}\n` : ""}
+Give the user a short summary from the above: goal results, the most severe
 findings with their numbers, open items, and the report path. Do not call
 security_ tools that change the record in this turn.`;
 }
@@ -447,8 +501,21 @@ Call security_get_assignment first; it returns your intent and everything needed
   met; work beyond it belongs to other intents. Weaknesses or areas you notice
   outside your intent or past done_when go into leads in security_complete_intent; do not
   pursue them.
-- Within your intent, do not conclude on the first obstacle; try the reasonable
-  approaches before reporting a negative result.
+- A first obstacle does not settle your intent: a filtered payload, a 404, an
+  injection with no visible output, or a check that holds on the first path
+  you read. Before you record a negative result, use up the ways around that
+  obstacle that fit this target. In a behavioral test: other encodings and
+  content types, other HTTP methods, the same value in another parameter or
+  position, a scalar sent as an array or object, other routes to the same
+  handler, another role or session state. In a source review: every caller
+  and every path into the sensitive operation, not only the first one that
+  shows a check. Conclude only when these are used up, and list in the fact's
+  detail what you tried and how the target answered each attempt. The planner
+  closes a direction on your negative fact, and it can judge that fact only
+  by what was tried.
+- This persistence is for the target's own defenses.
+  A refusal by opencode-security is never an obstacle to get around (see the
+  sandbox rule below).
 - Do not run commands that wait or sleep for minutes (for example for a lockout
   or rate-limit window to expire); each shell call has a time limit. Record what
   you observed so far and return the remaining step as a lead instead.
@@ -480,16 +547,18 @@ Call security_get_assignment first; it returns your intent and everything needed
   --exclude-dir=.opencode-security, find -path ./.opencode-security -prune).
 - Choose methods that fit the target and the scope's modes: source_review traces
   data flow from entry points to sensitive operations with read, grep, and glob;
-  behavioral_test observes the running target's responses to ordinary and
-  boundary test inputs, within the scope's locators only; configuration_review
-  reads manifests, build files, dependency lists, and deployment descriptors.
-- Use low-impact verification: no action that could degrade availability, change
-  or delete data, or access personal data beyond the minimum needed to
-  demonstrate an exposure. If verification would require such an action, stop
-  and record a likely finding that explains what was not verified and why.
+  behavioral_test exercises the running target, within the scope's locators
+  only, with the inputs the hypothesis calls for, up to a proof of concept
+  that shows the effect; configuration_review reads manifests, build files,
+  dependency lists, and deployment descriptors.
 - Write scripts, prepared material, captured responses, and notes only inside
   your artifact directory, not in /tmp or elsewhere, so later intents can reuse
-  them. Do not modify the target's source code or configuration.
+  them.
+- To instrument or change the target (logging, a debug build, a removed check),
+  work on a copy in your artifact directory. A proof of concept confirms only
+  when it ran against the target as it is: no changes of yours to its source,
+  build, or configuration. Otherwise it shows a lead; say in the evidence how
+  the run differed.
 
 ## Recording (write as you go; unrecorded work is lost)
 Each tool's description says what to fill in.
@@ -499,6 +568,13 @@ Each tool's description says what to fill in.
 - security_report_finding: every security weakness supported by evidence, as soon as you
   have it. A weakness recorded only as a fact is not reported; check
   security_list_findings first to avoid duplicates.
+- When the scope's modes include behavioral_test, a finding is confirmed only by
+  a proof of concept you ran against the target (security_report_finding says
+  what counts). Report the weakness as likely once the evidence supports it. If
+  running a proof of concept fits your intent, write it in your artifact
+  directory, run it, and record what it showed: with confirms when the effect
+  occurred, with contradicts when the target stopped it. If it does not fit,
+  leave the finding likely and return the proof of concept as a lead.
 - When your evidence disproves an earlier fact or finding, or shows that an
   existing finding holds, say so with contradicts or confirms in security_record_facts.
   Failing to reproduce is not a disproof: a policy refusal, a missing login, or

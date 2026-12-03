@@ -19,7 +19,8 @@ export const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["full", "commands", "o
 /** Characters kept: the one-line summary of a call, a message, and the end of a tool's output. */
 export const ACTIVITY_LIMITS = { summary: 300, say: 2000, output: 1200 } as const;
 
-export type ActivityActor = "planner" | "worker" | "user";
+/** "front": the user's opencode session, which scopes the run and answers the user; "planner": the planner's rounds. */
+export type ActivityActor = "planner" | "worker" | "user" | "front";
 export type ActivityState = "running" | "ok" | "error" | "aborted";
 
 export interface ActivityRow {
@@ -158,7 +159,8 @@ export function toolSummary(toolName: string, input: unknown): string {
 			s = Array.isArray(a.questions) ? a.questions.map((q: any) => str(q?.question)).filter(Boolean).join(" / ") : "";
 			break;
 		case "request_policy_approval":
-			s = [Array.isArray(a.rules) ? count(a.rules, "rule") : "", str(a.reason)].filter(Boolean).join(": ");
+			// With request_id the front session presents a request the planner drafted.
+			s = a.request_id !== undefined ? `request #${a.request_id}` : [Array.isArray(a.rules) ? count(a.rules, "rule") : "", str(a.reason)].filter(Boolean).join(": ");
 			break;
 		case "request_user_login":
 			s = [str(a.name), str(a.url), str(a.reason)].filter(Boolean).join(", ");
@@ -257,7 +259,7 @@ export interface RecorderOptions {
 	db: () => Db | undefined;
 	/** The run being recorded; undefined while there is none (nothing is written). */
 	runId: () => number | undefined;
-	actor: "planner" | "worker";
+	actor: "planner" | "worker" | "front";
 	intentId?: number;
 	level: ActivityLevel | (() => ActivityLevel);
 }
@@ -323,7 +325,7 @@ export class ActivityRecorder {
 		if (this.level() !== "full") return;
 		const m = messageText(message);
 		if (!m) return;
-		if (m.role === "user" && (this.opts.actor !== "planner" || this.ignored.delete(m.text.trim()))) return;
+		if (m.role === "user" && (this.opts.actor !== "front" || this.ignored.delete(m.text.trim()))) return;
 		const t = this.target();
 		if (!t) return;
 		this.safely(() => {

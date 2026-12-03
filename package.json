@@ -21,7 +21,8 @@
     "build:web": "node scripts/build-web.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --no-warnings --test test/*.test.ts",
-    "postinstall": "node scripts/patch-srt.mjs",
+    "postinstall": "node scripts/postinstall.mjs",
+    "setup": "node scripts/postinstall.mjs",
     "patch-srt": "node scripts/patch-srt.mjs",
     "setup-browser": "node scripts/setup-browser.mjs"
   },

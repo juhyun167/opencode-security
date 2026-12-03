@@ -101,7 +101,7 @@ CREATE INDEX idx_notes_run ON run_notes(run_id, state);`);
 			assert.equal((db.prepare("SELECT front_session_id s FROM runs WHERE id = ?").get(run.id) as { s: string }).s, "s1");
 			assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_notes_run'").get());
 			assert.ok(!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'run_notes_v10'").get());
-			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "11");
+			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "12");
 			// The ids continue after the migrated ones.
 			assert.equal(addNote(db, run.id, "note", "planner", "next"), 10);
 		} finally {
