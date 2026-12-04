@@ -592,7 +592,7 @@ export default Plugin.define({
 					const link = await webLinkText();
 					return link.text ? `[opencode-security] Web UI of this directory's review records:\n${link.text}\nShow the user these lines exactly as written, and nothing else.` : say(`${link.error}.`);
 				}
-				if (text === "web stop") return say((await stopWeb("stopped by the user")) ? "The web UI was stopped." : "The web UI is not running in this opencode process.");
+				if (text === "web stop") return say((await stopWeb(cwd, "stopped by the user")) ? "The web UI was stopped." : "This opencode process does not run the web UI of this directory.");
 				if (text === "continue" || text.startsWith("continue ")) {
 					await checkModels();
 					await ctx.session.switchAgent({ sessionID: sessionId, agent: FRONT_AGENT }).catch(() => {});

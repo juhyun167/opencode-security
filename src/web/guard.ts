@@ -4,7 +4,7 @@
 // loopback address count too.
 import { lookup } from "node:dns/promises";
 import { canonicalHost, isLoopbackHost } from "../policy/policy.ts";
-import { machineAddresses, webUiPort } from "./instance.ts";
+import { directoryKey, machineAddresses, WEB_SLOT, webUiPort } from "./instance.ts";
 
 export const WEB_UI_REFUSAL = "the opencode-security web UI is never reachable from the sandbox";
 
@@ -25,10 +25,10 @@ export function reachesThisMachine(host: string): boolean {
 
 /**
  * Ports of web UIs this process should refuse: the one recorded for the directory (workers read it),
- * and the one this process serves itself, known from memory and so whatever the record says.
+ * and the one this process serves for it itself, known from memory and so whatever the record says.
  */
 function webUiPorts(cwd: string): number[] {
-	const own = (globalThis as Record<symbol, { server?: { running: boolean; port: number } } | undefined>)[Symbol.for("opencode-security.web")]?.server;
+	const own = (globalThis as Record<symbol, { servers: Map<string, { running: boolean; port: number }> } | undefined>)[WEB_SLOT]?.servers.get(directoryKey(cwd));
 	return [webUiPort(cwd), own?.running ? own.port : undefined].filter((p): p is number => !!p);
 }
 

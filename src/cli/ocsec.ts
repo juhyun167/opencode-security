@@ -278,7 +278,7 @@ async function main(): Promise<number> {
 			});
 			clearInterval(alive);
 			rl.close();
-			await stopWeb("stopped by the user");
+			await stopWeb(cwd, "stopped by the user");
 			return 0;
 		}
 		case "pause":

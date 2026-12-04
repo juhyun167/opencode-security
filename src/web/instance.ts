@@ -1,6 +1,6 @@
 // One web UI per working directory (docs/web-ui/ARCHITECTURE.md §2): its port, the record of the process
 // that serves it (.opencode-security/web.json), and the check that keeps a second process in the
-// same directory from starting another one. There is no access key: the address is all a browser needs.
+// same directory from starting another one. Web UIs of different directories run side by side. There is no access key: the address is all a browser needs.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -52,15 +52,22 @@ export function webRecordPath(cwd: string): string {
 	return join(cwd, DATA_DIR, "web.json");
 }
 
-/** The port this directory asks for first: the same one every time a server starts here. */
-export function preferredPort(cwd: string): number {
-	let real = cwd;
+/** Where a process keeps the servers it runs (host.ts), on globalThis so that a reloaded plugin finds them. */
+export const WEB_SLOT = Symbol.for("opencode-security.web.v2");
+
+/** One name per directory, however it is spelled: what its port and its server go by. */
+export function directoryKey(cwd: string): string {
 	try {
-		real = realpathSync(cwd);
+		return realpathSync(cwd);
 	} catch {
 		// a directory that cannot be resolved keeps its spelling
+		return cwd;
 	}
-	return PORT_BASE + (createHash("sha256").update(real).digest().readUInt32BE(0) % PORT_SPAN);
+}
+
+/** The port this directory asks for first: the same one every time a server starts here. */
+export function preferredPort(cwd: string): number {
+	return PORT_BASE + (createHash("sha256").update(directoryKey(cwd)).digest().readUInt32BE(0) % PORT_SPAN);
 }
 
 /** Ports to try in order: the configured one, else the preferred one and the next PORT_TRIES - 1. */

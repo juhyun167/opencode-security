@@ -1,15 +1,16 @@
-// The web UI's place in the opencode process (docs/web-ui/ARCHITECTURE.md §3). One server per process,
-// kept when the plugin is set up again (a reload replaces the plugin instance, not the process), and
-// stopped when opencode quits.
+// The web UI's place in the opencode process (docs/web-ui/ARCHITECTURE.md §3). One server per working
+// directory: an opencode process that works in several directories serves each of them on its own port.
+// The servers are kept when the plugin is set up again (a reload replaces the plugin instance, not the
+// process), and stopped when opencode quits.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PACKAGE_ROOT } from "../mcp/launch.ts";
-import { servedElsewhere } from "./instance.ts";
+import { directoryKey, servedElsewhere, WEB_SLOT } from "./instance.ts";
 import { WebServer } from "./server.ts";
 
-const SLOT = Symbol.for("opencode-security.web");
-type Slot = { server?: WebServer };
-const slot = (): Slot => ((globalThis as Record<symbol, Slot>)[SLOT] ??= {});
+/** The servers of this process and the starts under way, by directoryKey(cwd). */
+type Slot = { servers: Map<string, WebServer>; starting: Map<string, Promise<WebStart>> };
+const slot = (): Slot => ((globalThis as Record<symbol, Slot>)[WEB_SLOT] ??= { servers: new Map(), starting: new Map() });
 
 export const WEB_ASSETS = join(PACKAGE_ROOT, "dist", "web");
 
@@ -26,21 +27,42 @@ export type WebStart =
 	| { kind: "elsewhere"; pid: number; port: number }
 	| { kind: "failed"; reason: string };
 
-/** This process's server, if it runs for this directory. */
-export function currentWebServer(cwd?: string): WebServer | undefined {
-	const s = slot().server;
-	return s?.running && (cwd === undefined || s.cwd === cwd) ? s : undefined;
+/** The server this process runs for this directory, if any. */
+export function currentWebServer(cwd: string): WebServer | undefined {
+	const key = directoryKey(cwd);
+	const s = slot().servers.get(key);
+	if (s && !s.running) slot().servers.delete(key);
+	return s?.running ? s : undefined;
 }
 
-/** Start the server of this directory unless this process or another one already serves it. */
-export async function startWeb(opts: { cwd: string; dbPath: string; port?: number; assetsDir?: string }): Promise<WebStart> {
-	const own = currentWebServer();
-	if (own && own.cwd === opts.cwd) {
+export interface WebStartOptions {
+	cwd: string;
+	dbPath: string;
+	port?: number;
+	assetsDir?: string;
+}
+
+/**
+ * Start the server of this directory unless this process or another one already serves it. Servers
+ * of other directories are left alone. Calls for one directory that overlap share one start.
+ */
+export function startWeb(opts: WebStartOptions): Promise<WebStart> {
+	const key = directoryKey(opts.cwd);
+	const own = currentWebServer(opts.cwd);
+	if (own) {
 		// Its record may have been removed with .opencode-security/: without it other processes start a second server.
 		own.ensureRecord();
-		return { kind: "running", server: own };
+		return Promise.resolve({ kind: "running", server: own });
 	}
-	if (own) await own.stop("this opencode process now serves the web UI of another directory");
+	const { starting } = slot();
+	const pending = starting.get(key);
+	if (pending) return pending;
+	const started = start(key, opts).finally(() => starting.delete(key));
+	starting.set(key, started);
+	return started;
+}
+
+async function start(key: string, opts: WebStartOptions): Promise<WebStart> {
 	const other = await servedElsewhere(opts.cwd);
 	if (other) return { kind: "elsewhere", pid: other.pid, port: other.port };
 	const assetsDir = opts.assetsDir ?? WEB_ASSETS;
@@ -48,16 +70,20 @@ export async function startWeb(opts: { cwd: string; dbPath: string; port?: numbe
 	try {
 		const server = new WebServer({ cwd: opts.cwd, dbPath: opts.dbPath, assetsDir, version: packageVersion(), ...(opts.port ? { port: opts.port } : {}) });
 		await server.start();
-		slot().server = server;
+		slot().servers.set(key, server);
 		return { kind: "started", server };
 	} catch (error) {
 		return { kind: "failed", reason: (error as Error).message };
 	}
 }
 
-export async function stopWeb(reason?: string): Promise<boolean> {
-	const s = slot().server;
-	slot().server = undefined;
+/** Stop the server this process runs for this directory; false when it runs none. */
+export async function stopWeb(cwd: string, reason?: string): Promise<boolean> {
+	const key = directoryKey(cwd);
+	// A start under way is stopped once it has come up.
+	await slot().starting.get(key);
+	const s = slot().servers.get(key);
+	slot().servers.delete(key);
 	if (!s?.running) return false;
 	await s.stop(reason);
 	return true;
@@ -65,6 +91,5 @@ export async function stopWeb(reason?: string): Promise<boolean> {
 
 // opencode quits through process exit; tell open pages before the process is gone.
 process.once("exit", () => {
-	const s = slot().server;
-	if (s?.running) void s.stop("opencode has quit");
+	for (const s of slot().servers.values()) if (s.running) void s.stop("opencode has quit");
 });

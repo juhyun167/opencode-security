@@ -4,8 +4,9 @@ import { existsSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { reachesThisMachine } from "../src/web/guard.ts";
-import { accessLinks, linksFromElsewhere, linksText, networkAddresses, readWebRecord, writeWebRecord } from "../src/web/instance.ts";
+import { reachesThisMachine, webUiRefusal } from "../src/web/guard.ts";
+import { currentWebServer, startWeb, stopWeb } from "../src/web/host.ts";
+import { accessLinks, linksFromElsewhere, linksText, networkAddresses, ping, readWebRecord, writeWebRecord } from "../src/web/instance.ts";
 import { WebServer } from "../src/web/server.ts";
 import { kickoffMessage } from "../src/prompts.ts";
 import { tempDb } from "./helpers.ts";
@@ -79,6 +80,64 @@ test("another process finds the server by its record, and is given the same addr
 		writeWebRecord(t.dir, record);
 	} finally {
 		await server.stop();
+		t.cleanup();
+	}
+});
+
+test("one process serves the web UIs of several directories at once", { skip: built }, async () => {
+	const a = tempDb();
+	const b = tempDb();
+	try {
+		const ra = await startWeb({ cwd: a.dir, dbPath: a.path, assetsDir: ASSETS });
+		const rb = await startWeb({ cwd: b.dir, dbPath: b.path, assetsDir: ASSETS });
+		assert.equal(ra.kind, "started");
+		assert.equal(rb.kind, "started");
+		if (ra.kind !== "started" || rb.kind !== "started") return;
+		assert.notEqual(ra.server.port, rb.server.port);
+		// Starting the second left the first as it was: serving, recorded, and known by its directory.
+		assert.equal(await ping(ra.server.port), ra.server.instance);
+		assert.equal(await ping(rb.server.port), rb.server.instance);
+		assert.equal(readWebRecord(a.dir)?.port, ra.server.port);
+		assert.equal(readWebRecord(b.dir)?.port, rb.server.port);
+		assert.equal(currentWebServer(a.dir), ra.server);
+		assert.equal(currentWebServer(b.dir), rb.server);
+		assert.equal((await startWeb({ cwd: a.dir, dbPath: a.path, assetsDir: ASSETS })).kind, "running");
+		assert.equal((await call(ra.server.port, "/api/meta")).json.cwd, a.dir, "each serves its own directory");
+		assert.equal((await call(rb.server.port, "/api/meta")).json.cwd, b.dir);
+		// The sandbox of a directory refuses that directory's port, from memory when the record is gone.
+		assert.ok(await webUiRefusal(a.dir, "127.0.0.1", ra.server.port));
+
+		// Stopping one directory's server leaves the other's.
+		assert.equal(await stopWeb(a.dir), true);
+		assert.equal(await stopWeb(a.dir), false);
+		assert.equal(currentWebServer(a.dir), undefined);
+		assert.equal(readWebRecord(a.dir), undefined);
+		assert.equal(await ping(rb.server.port), rb.server.instance);
+		assert.equal(currentWebServer(b.dir), rb.server);
+	} finally {
+		await stopWeb(a.dir);
+		await stopWeb(b.dir);
+		a.cleanup();
+		b.cleanup();
+	}
+});
+
+test("starts of one directory that overlap give one server", { skip: built }, async () => {
+	const t = tempDb();
+	try {
+		const [one, two] = await Promise.all([startWeb({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS }), startWeb({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS })]);
+		assert.ok(one.kind === "started" && two.kind === "started");
+		if (one.kind !== "started" || two.kind !== "started") return;
+		assert.equal(one.server, two.server);
+		// A stop asked for while a start is under way stops the server that comes up.
+		assert.equal(await stopWeb(t.dir), true);
+		const again = startWeb({ cwd: t.dir, dbPath: t.path, assetsDir: ASSETS });
+		assert.equal(await stopWeb(t.dir), true);
+		assert.equal(currentWebServer(t.dir), undefined);
+		const r = await again;
+		assert.ok(r.kind === "started" && !r.server.running);
+	} finally {
+		await stopWeb(t.dir);
 		t.cleanup();
 	}
 });
