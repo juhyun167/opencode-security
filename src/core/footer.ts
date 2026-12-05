@@ -50,7 +50,7 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 		// Nothing runs while paused (docs/DESIGN.md §31).
 		// A pause the user did not ask for says why (docs/DESIGN.md §35).
 		const failed = pauseReason(db, runId)?.failure;
-		return [tag, failed ? color("warning", "paused: the model API failed") : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
+		return [tag, failed ? color("warning", "paused: the model API failed") : "paused", run.auto_mode ? color("accent", "auto") : "", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
 			.filter(Boolean)
 			.join(" · ");
 	}
@@ -63,7 +63,8 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 	else if (counts.running || counts.queued) phase = "waiting for workers";
 	else phase = "idle";
 
-	const parts = [tag, run.status === "needs_attention" || phase === run.status ? "" : run.status, phase];
+	// Auto mode (docs/DESIGN.md §36): requests nobody answers are answered automatically.
+	const parts = [tag, run.status === "needs_attention" || phase === run.status ? "" : run.status, phase, run.auto_mode ? color("accent", "auto") : ""];
 	const pv = getPolicy(db, runId);
 	const refused = blockCursor(db, runId).total;
 	const sandboxOff = getEnforcement(db, runId)?.sandbox === "disabled";

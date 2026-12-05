@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { ACTIVITY_SQL, EDGES_SQL, NOTES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
+import { ACTIVITY_SQL, EDGES_SQL, NOTES_SQL, REQUESTS_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
 
 export type Db = DatabaseSyncType;
 
@@ -143,6 +143,8 @@ function migrate(db: Db): void {
 		if (!runCols.has("paused_ms")) db.exec("ALTER TABLE runs ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0");
 		// v11: the front session's column had the name it had in pi-security.
 		if (runCols.has("pi_session_id")) db.exec("ALTER TABLE runs RENAME COLUMN pi_session_id TO front_session_id");
+		// v13: auto mode per run (docs/DESIGN.md §36). A new column only; existing runs have it off.
+		if (!runCols.has("auto_mode")) db.exec("ALTER TABLE runs ADD COLUMN auto_mode INTEGER NOT NULL DEFAULT 0");
 		numberNodes(db);
 		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
 		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
@@ -171,6 +173,18 @@ function migrate(db: Db): void {
 				"INSERT INTO run_activity(id, rev, run_id, intent_id, actor, kind, tool, summary, detail, state, at, ended_at, duration_ms) SELECT id, rev, run_id, intent_id, actor, kind, tool, summary, detail, state, at, ended_at, duration_ms FROM run_activity_v11",
 			);
 			db.exec("DROP TABLE run_activity_v11");
+		}
+		// v13: the user's login window is a request of its own (kind 'login'). The CHECK cannot be changed,
+		// so the table is rebuilt with the same rows; nothing refers to it.
+		const requests = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_requests'").get() as { sql: string } | undefined;
+		if (requests && !requests.sql.includes("'login'")) {
+			db.exec("DROP INDEX IF EXISTS idx_requests_run");
+			db.exec("ALTER TABLE user_requests RENAME TO user_requests_v12");
+			db.exec(REQUESTS_SQL);
+			db.exec(
+				"INSERT INTO user_requests(id, run_id, kind, asked_by, title, body, payload, digest, state, answer, via, created_at, answered_at) SELECT id, run_id, kind, asked_by, title, body, payload, digest, state, answer, via, created_at, answered_at FROM user_requests_v12",
+			);
+			db.exec("DROP TABLE user_requests_v12");
 		}
 		db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
 			String(SCHEMA_VERSION),

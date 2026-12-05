@@ -69,3 +69,23 @@ export function browserAvailability(): BrowserAvailability {
 	if (!installedBrowser("chromium-headless-shell", core)) return { ok: false, reason: `the headless Chromium for playwright-core ${core.version} is not downloaded; ${SETUP_HINT}` };
 	return { ok: true, version: core.version };
 }
+
+/** Where Playwright's "chrome" channel finds Google Chrome (stable). */
+export function chromeExecutable(platform: NodeJS.Platform = process.platform): string | undefined {
+	if (platform === "darwin") return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+	if (platform === "linux") return "/opt/google/chrome/chrome";
+	return undefined;
+}
+
+/** Whether the user's login browser (Chromium with a window, docs/DESIGN.md §26.7) can be started. */
+export function loginBrowserAvailability(channel: string, platform: NodeJS.Platform = process.platform, exists: (p: string) => boolean = existsSync): BrowserAvailability {
+	const base = browserAvailability();
+	if (!base.ok) return base;
+	if (channel === "chromium" && !installedBrowser("chromium")) return { ok: false, reason: `Chromium with a window is not downloaded; ${SETUP_HINT}` };
+	if (channel === "chrome") {
+		const chrome = chromeExecutable(platform);
+		if (!chrome || !exists(chrome))
+			return { ok: false, reason: `Google Chrome is not installed${chrome ? ` (${chrome})` : ""}, and the setting browserLoginChannel is "chrome". Install Google Chrome, or set browserLoginChannel to "chromium"` };
+	}
+	return base;
+}

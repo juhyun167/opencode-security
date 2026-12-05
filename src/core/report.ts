@@ -71,6 +71,8 @@ export const REPORT_LABELS = {
 		roeGhidra: "Ghidra: workers were allowed Ghidra (ghidra.use) to analyze binaries, from copies in .opencode-security/ghidra/ imported into the GhidraMCP server's project. The server ran outside the sandbox; workers reached it only through opencode-security's tools, which refused scripts, deleting and other programs of the project. Every call is in the activity record.",
 		roeLogins: "Logins by the user (in a browser window that only the user controlled)",
 		roeOff: "Items marked [OFF] were switched off by the user and were not applied.",
+		autoDecisions: "Decided by auto mode (the user did not answer; a reviewer model answered by what the user wrote)",
+		autoApproved: "approved by auto mode",
 		roeNoPolicy: "No policy was approved; every network connection from bash was refused.",
 		roeVersion: "Policy version",
 		roeApproved: "approved",
@@ -143,6 +145,8 @@ export const REPORT_LABELS = {
 		roeGhidra: "Ghidra: worker에게 바이너리 분석용 Ghidra 사용을 허용했습니다(ghidra.use). 분석은 .opencode-security/ghidra/에 만든 사본을 GhidraMCP 서버의 프로젝트로 가져와 진행했습니다. 서버는 샌드박스 밖에서 실행되었으며, worker는 opencode-security의 도구를 통해서만 서버에 접근했습니다. 이 도구는 스크립트 실행, 삭제, 프로젝트의 다른 프로그램에 대한 접근을 거부했습니다. 모든 호출은 활동 기록에 남아 있습니다.",
 		roeLogins: "사용자의 직접 로그인(사용자만 조작한 브라우저 창)",
 		roeOff: "[OFF] 표시는 사용자가 꺼 둔 항목이며 적용되지 않았습니다.",
+		autoDecisions: "auto mode가 내린 결정(사용자가 답하지 않아, 판정 모델이 사용자가 쓴 내용을 기준으로 답함)",
+		autoApproved: "auto mode가 승인",
 		roeSandboxOff: "bash 명령에는 강제 적용되지 않음: 사용자가 샌드박스 없이 진행하기로 선택",
 		roeNoPolicy: "승인된 정책이 없어 bash의 모든 네트워크 연결이 거부되었습니다.",
 		roeVersion: "정책 버전",
@@ -381,7 +385,8 @@ export function renderReport(db: Db, runId: number, opts: { runDir: string; lang
 		if (enforcement?.upstream) out.push(`- **${L.roeUpstream}:** ${cell(enforcement.upstream)}`, "");
 		if (!policies.length) out.push(L.roeNoPolicy, "");
 		for (const pv of policies) {
-			out.push(`**${L.roeVersion} ${pv.version}** (${L.roeApproved} ${fmtTime(pv.approved_at)}): ${cell(pv.reason)}`, "", "```text");
+			const byAuto = pv.approval.method === "auto" || pv.approval.method === "request:auto";
+			out.push(`**${L.roeVersion} ${pv.version}** (${L.roeApproved} ${fmtTime(pv.approved_at)}${byAuto ? `, ${L.autoApproved ?? REPORT_LABELS.en.autoApproved}` : ""}): ${cell(pv.reason)}`, "", "```text");
 			for (const r of pv.policy.rules) out.push(ruleLine(r));
 			if (!pv.policy.rules.length) out.push("(no rules)");
 			out.push("```", "");
@@ -402,6 +407,13 @@ export function renderReport(db: Db, runId: number, opts: { runDir: string; lang
 			out.push("");
 		}
 		if (policies.some((pv) => pv.policy.rules.some((r) => r.disabled) || pv.policy.advisories_off.length)) out.push(L.roeOff, "");
+		// Auto mode (docs/DESIGN.md §36): what was decided in the user's place, for them to read when they are back.
+		const decided = db.prepare("SELECT at, summary FROM run_events WHERE run_id = ? AND kind = 'auto_decision' ORDER BY id").all(runId) as Array<{ at: string; summary: string }>;
+		if (decided.length) {
+			out.push(`**${L.autoDecisions ?? REPORT_LABELS.en.autoDecisions}:**`, "");
+			for (const d of decided) out.push(`- ${fmtTime(d.at)}: ${cell(d.summary)}`);
+			out.push("");
+		}
 		if (blocks.length) {
 			out.push(`**${L.roeRefused}:** ${blocks.reduce((n, b) => n + b.count, 0)}`, "", "| Actor | Action | Target | Rule | Count | Last |", "|---|---|---|---|---|---|");
 			for (const b of blocks.slice(0, 50))

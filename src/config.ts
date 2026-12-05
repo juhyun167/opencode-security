@@ -83,6 +83,26 @@ export interface SecurityConfig {
 	activityLog: ActivityLevel;
 	/** The key that opens the control panel in the opencode terminal UI, in opencode's key notation; "none" for no key (the command palette still has it). */
 	panelShortcut: string;
+	/**
+	 * The browser of the user's login window (docs/DESIGN.md §26.7): "chromium", the downloaded Chromium
+	 * (inside the sandbox on Linux), or "chrome", the installed Google Chrome (outside it, through its proxy).
+	 */
+	browserLoginChannel: "chromium" | "chrome";
+	/** The login window closes on its own after this many minutes. */
+	browserLoginTimeoutMinutes: number;
+	/**
+	 * true: new runs start in auto mode (docs/DESIGN.md §36). After the scope and the first rules are
+	 * confirmed, a request nobody answers within autoModeWaitSeconds is answered by a reviewer model
+	 * that follows what the user wrote, and a run paused by a model API failure is resumed by itself.
+	 * /security-review auto on|off switches it for the live run.
+	 */
+	autoMode: boolean;
+	/** Auto mode: how long a request waits for the user before it is answered automatically. */
+	autoModeWaitSeconds: number;
+	/** Auto mode: the reviewer's model, as "provider/model" or "provider/model#variant". Omit to use the front session's model. */
+	autoModeModel?: string;
+	/** Auto mode: thinking level of the reviewer, the id of a variant of its model such as "high". */
+	autoModeThinking?: string;
 }
 
 export const DEFAULT_CONFIG: SecurityConfig = {
@@ -102,6 +122,10 @@ export const DEFAULT_CONFIG: SecurityConfig = {
 	browserIdleTimeoutSeconds: 600,
 	ghidraCallTimeoutSeconds: 300,
 	panelShortcut: "ctrl+]",
+	browserLoginChannel: "chromium",
+	browserLoginTimeoutMinutes: 15,
+	autoMode: false,
+	autoModeWaitSeconds: 30,
 };
 
 function readJson(path: string): Record<string, unknown> {
@@ -134,12 +158,12 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	num("plannerTimeoutMinutes", 1, 120);
 	num("plannerHeartbeatMinutes", 0, 240);
 	if (typeof merged.workerWebTools === "boolean") config.workerWebTools = merged.workerWebTools;
-	for (const key of ["plannerModel", "workerModel"] as const) {
+	for (const key of ["plannerModel", "workerModel", "autoModeModel"] as const) {
 		const v = merged[key];
 		if (typeof v === "string" && parseModel(v)) config[key] = v.trim();
 		else if (v !== undefined) warnings.push(`opencode-security: ${key} must look like "provider/model-id" or "provider/model-id#variant"; using the session's model`);
 	}
-	for (const key of ["plannerThinking", "workerThinking"] as const) {
+	for (const key of ["plannerThinking", "workerThinking", "autoModeThinking"] as const) {
 		const v = merged[key];
 		if (typeof v === "string" && /^[^\s#/]+$/.test(v.trim())) config[key] = v.trim();
 		else if (v !== undefined) warnings.push(`opencode-security: ${key} must be the id of a model variant such as "high"; ignoring it`);
@@ -149,6 +173,12 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	num("browserCommandTimeoutSeconds", 10, 600);
 	num("browserIdleTimeoutSeconds", 60, 7200);
 	num("ghidraCallTimeoutSeconds", 10, 1800);
+	num("browserLoginTimeoutMinutes", 1, 120);
+	num("autoModeWaitSeconds", 5, 3600);
+	if (merged.browserLoginChannel === "chromium" || merged.browserLoginChannel === "chrome") config.browserLoginChannel = merged.browserLoginChannel;
+	else if (merged.browserLoginChannel !== undefined) warnings.push('opencode-security: browserLoginChannel must be "chromium" or "chrome"; using "chromium"');
+	if (typeof merged.autoMode === "boolean") config.autoMode = merged.autoMode;
+	else if (merged.autoMode !== undefined) warnings.push("opencode-security: autoMode must be true or false; using false");
 	if (typeof merged.ghidraServer === "string" && merged.ghidraServer.trim()) config.ghidraServer = merged.ghidraServer.trim();
 	else if (merged.ghidraServer !== undefined) warnings.push("opencode-security: ghidraServer must be a socket path or an http:// URL; ignoring it");
 	if (typeof merged.reportModel === "string" && /^[^/\s]+\/\S+$/.test(merged.reportModel.trim())) config.reportModel = merged.reportModel.trim();
@@ -215,7 +245,7 @@ export interface CatalogModel {
  * Why a role's model cannot be used, or undefined: opencode fails a session whose model or variant
  * it does not know, so this is checked before a run starts. "default" names the model's own settings.
  */
-export function modelProblem(kind: "planner" | "worker", model: RoleModel, catalog: readonly CatalogModel[], configured: { model: boolean; thinking: boolean }): string | undefined {
+export function modelProblem(kind: "planner" | "worker" | "autoMode", model: RoleModel, catalog: readonly CatalogModel[], configured: { model: boolean; thinking: boolean }): string | undefined {
 	const name = `${model.providerID}/${model.id}`;
 	const entry = catalog.find((m) => m.providerID === model.providerID && m.id === model.id);
 	if (!entry) return configured.model ? `${kind}Model "${name}" is not a model opencode has (see "opencode models")` : undefined;

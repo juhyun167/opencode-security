@@ -3,8 +3,8 @@
 //
 //   1. patch the sandbox runtime (scripts/patch-srt.mjs; never fails the install)
 //   2. build the web UI page into dist/web (scripts/build-web.mjs)
-//   3. download the headless Chromium of the workers' browser tool (scripts/setup-browser.mjs);
-//      skipped when already downloaded
+//   3. download the headless Chromium of the workers' browser tool and the Chromium with a window of
+//      the user's logins (scripts/setup-browser.mjs); skipped when already downloaded
 //   4. Linux: the steps that need root, after one confirmation on the terminal
 //        - sandbox tools (bubblewrap, socat, ripgrep) through apt-get when missing
 //        - the dedicated bubblewrap of scripts/setup-ubuntu-bwrap.sh when AppArmor restricts user namespaces
@@ -31,7 +31,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DEDICATED_BWRAP = "/usr/local/lib/opencode-security/bwrap";
 const BWRAP_PROFILE = "/etc/apparmor.d/opencode-security-bwrap";
 const PROMPT_TIMEOUT_MS = 120_000;
-const BROWSERS = ["chromium-headless-shell"];
+const BROWSERS = ["chromium-headless-shell", "chromium"];
 
 const flag = (name) => /^(1|true|yes)$/i.test(process.env[name] ?? "");
 const ci = Boolean(process.env.CI) && process.env.CI !== "false";
@@ -119,7 +119,7 @@ function setupBrowsers(core) {
 /** Linux: whether a downloaded browser binary misses shared libraries (ldd reports "not found"). */
 function browserMissesLibraries(core) {
 	if (!core || !commandPath("ldd")) return false;
-	const binaries = { "chromium-headless-shell": "chrome-headless-shell" };
+	const binaries = { "chromium-headless-shell": "chrome-headless-shell", chromium: "chrome" };
 	for (const name of BROWSERS) {
 		const b = browserDir(core, name);
 		if (!b?.installed) continue;

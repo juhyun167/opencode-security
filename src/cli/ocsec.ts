@@ -7,22 +7,24 @@ import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { type Db, DbHandle, openDb } from "../core/db.ts";
 import { accessLinks, LINK_NOTE, linksFromElsewhere, linksText, webRecordPath } from "../web/instance.ts";
-import { answerRequest, frontSession, heartbeat, openRound, pendingRequests, postInbox, requestsToShow, removeClient, type UserRequest } from "../core/ext.ts";
+import { answerRequest, frontSession, getRequest, heartbeat, openRound, pendingRequests, postInbox, requestsToShow, removeClient, type UserRequest } from "../core/ext.ts";
 import { footerText } from "../core/footer.ts";
 import { dataDir, dbPathOf } from "../core/paths.ts";
 import { getLiveRun, latestEndedRun, listRuns } from "../core/store.ts";
 
 const USAGE = `Usage:
-  ocsec review [--no-sandbox] [--standalone] [-m provider/model] <request>   start a security review in this directory
+  ocsec review [--no-sandbox] [--auto] [--standalone] [-m provider/model] <request>   start a security review in this directory
+                                                             (--auto: auto mode, requests you do not answer are answered for you)
   ocsec resume [message]                                     continue the paused or interrupted run
   ocsec continue <message>                                   reopen the run that ended last
   ocsec pause | stop                                         pause or stop the live run (stop asks whether to keep or delete it)
+  ocsec auto on | off                                        switch auto mode for the live run
   ocsec delete <run>                                         delete an ended run, after a confirmation
   ocsec report                                               write ./security-review.md from all completed runs
   ocsec web                                                  show the address of the read-only web UI (serving it if nothing does)
   ocsec status | runs                                        show the run's state, or the runs of this directory
 
-While a review runs, type a message for the review's agent, or /pause, /resume [message], /stop, /status, /web.`;
+While a review runs, type a message for the review's agent, or /pause, /resume [message], /stop, /auto on|off, /status, /web.`;
 
 const dim = (s: string) => (process.stdout.isTTY ? `\x1b[2m${s}\x1b[0m` : s);
 const bold = (s: string) => (process.stdout.isTTY ? `\x1b[1m${s}\x1b[0m` : s);
@@ -110,11 +112,40 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		closed = true;
 		waiting?.(undefined);
 	});
-	const readLine = (prompt: string): Promise<string | undefined> => {
+	/**
+	 * One line for a request. Resolves null when the request was settled elsewhere in the meantime (the
+	 * terminal UI, the form, or auto mode, docs/DESIGN.md §36), undefined when the input ended.
+	 */
+	const readLine = (prompt: string, req: UserRequest): Promise<string | undefined | null> => {
 		process.stdout.write(prompt);
 		if (typed.length) return Promise.resolve(typed.shift());
 		if (closed) return Promise.resolve(undefined);
-		return new Promise((resolve) => (waiting = resolve));
+		return new Promise((resolve) => {
+			let done = false;
+			const finish = (value: string | undefined | null) => {
+				if (done) return;
+				done = true;
+				clearInterval(timer);
+				if (waiting === take) waiting = undefined;
+				resolve(value);
+			};
+			const take = (line: string | undefined) => finish(line);
+			waiting = take;
+			const timer = setInterval(() => {
+				try {
+					if (getRequest(db(), req.id)?.state !== "pending") finish(null);
+				} catch {
+					// the next check tries again
+				}
+			}, 300);
+		});
+	};
+	/** Say how a request was settled without this terminal. */
+	const settledElsewhere = (req: UserRequest) => {
+		const r = getRequest(db(), req.id);
+		const a = (r?.answer ?? {}) as Record<string, unknown>;
+		const what = a.approved !== undefined ? (a.approved ? "approved" : "rejected") : a.choice !== undefined ? String(a.choice) : Array.isArray(a.answers) ? (a.answers as string[][]).map((x) => x.join(", ")).join(" / ") : (r?.state ?? "settled");
+		say(dim(`\n${r?.via === "auto" ? "Answered by auto mode (you did not answer in time)" : "Answered elsewhere"}: ${what}${r?.via === "auto" && a.reason ? `. ${String(a.reason).slice(0, 400)}` : ""}`));
 	};
 
 	const answer = async (req: UserRequest): Promise<void> => {
@@ -125,18 +156,20 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 			for (const q of questions) {
 				say(`\n${q.question}\n`);
 				q.options.forEach((o, i) => say(`  ${i + 1}. ${o.label}${o.description ? dim(`  ${o.description}`) : ""}`));
-				const line = opts.autoApprove ? "1" : await readLine(`\nChoose a number${q.multiple ? "(s, comma-separated)" : ""}, or type your answer: `);
+				const line = opts.autoApprove ? "1" : await readLine(`\nChoose a number${q.multiple ? "(s, comma-separated)" : ""}, or type your answer: `, req);
+				if (line === null) return settledElsewhere(req);
 				if (line === undefined) return;
 				const picks = line.split(",").map((s) => s.trim()).filter(Boolean);
 				const labels = picks.every((p) => /^\d+$/.test(p) && q.options[Number(p) - 1]) ? picks.map((p) => q.options[Number(p) - 1]!.label) : [line.trim()];
 				answers.push(labels.filter(Boolean));
 			}
-			answerRequest(db(), req.id, { answers }, "cli");
+			if (!answerRequest(db(), req.id, { answers }, "cli")) settledElsewhere(req);
 			return;
 		}
 		say(`\n${req.body}\n`);
 		if (req.kind === "policy") {
-			const line = opts.autoApprove ? "y" : await readLine("Approve? [y = approve, n = reject, or type what should change]: ");
+			const line = opts.autoApprove ? "y" : await readLine("Approve? [y = approve, n = reject, or type what should change]: ", req);
+			if (line === null) return settledElsewhere(req);
 			if (line === undefined) return;
 			const t = line.trim();
 			if (/^(y|yes|approve)$/i.test(t)) answerRequest(db(), req.id, { approved: true }, "cli");
@@ -146,7 +179,8 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		}
 		const options = (req.payload.options ?? []) as string[];
 		options.forEach((o, i) => say(`  ${i + 1}. ${o}`));
-		const line = opts.autoApprove ? "1" : await readLine("\nChoose a number, or type your answer: ");
+		const line = opts.autoApprove ? "1" : await readLine("\nChoose a number, or type your answer: ", req);
+		if (line === null) return settledElsewhere(req);
 		if (line === undefined) return;
 		const n = Number(line.trim());
 		answerRequest(db(), req.id, { choice: Number.isInteger(n) && options[n - 1] ? options[n - 1] : line.trim() }, "cli");
@@ -157,7 +191,7 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 		if (!t) return;
 		if (t === "/status") return say(dim(statusLine(db())));
 		if (t === "/web") return void webLink(true);
-		const m = /^\/(pause|resume|stop|continue|delete)(\s.*)?$/.exec(t);
+		const m = /^\/(pause|resume|stop|continue|delete|auto)(\s.*)?$/.exec(t);
 		if (m) postInbox(db(), "command", `${m[1]}${m[2] ?? ""}`.trim());
 		else postInbox(db(), "message", t);
 	};
@@ -222,11 +256,13 @@ async function main(): Promise<number> {
 	const cwd = process.cwd();
 	const opts: Options = { autoApprove: false, standalone: false };
 	let noSandbox = false;
+	let auto = false;
 	const rest: string[] = [];
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i]!;
 		if (a === "-m" || a === "--model") opts.model = argv[++i];
 		else if (a === "--no-sandbox") noSandbox = true;
+		else if (a === "--auto") auto = true;
 		else if (a === "--standalone") opts.standalone = true;
 		else if (a === "--test-auto-approve") opts.autoApprove = true;
 		else rest.push(a);
@@ -244,7 +280,7 @@ async function main(): Promise<number> {
 	switch (command) {
 		case "review":
 			if (!text) break;
-			return attach(cwd, `/security-review ${noSandbox ? "--no-sandbox " : ""}${text}`, opts);
+			return attach(cwd, `/security-review ${noSandbox ? "--no-sandbox " : ""}${auto ? "--auto " : ""}${text}`, opts);
 		case "resume":
 			return attach(cwd, `/security-review resume ${text}`.trim(), opts, front());
 		case "continue":
@@ -288,6 +324,15 @@ async function main(): Promise<number> {
 			// A wrapper or the opencode terminal UI holds the run: its plugin reads the mailbox.
 			postInbox(db, "command", command);
 			say(`Sent "${command}" to the run. If no opencode process serves this directory, use: ocsec resume, then /${command}.`);
+			db.close();
+			return 0;
+		}
+		case "auto": {
+			if (text !== "on" && text !== "off") return say("Usage: ocsec auto on | off   (ocsec review --auto <request> starts a run in auto mode)"), 1;
+			const db = existing();
+			if (!db || !getLiveRun(db)) return say("There is no live run in this directory. ocsec review --auto <request> starts one in auto mode."), 1;
+			postInbox(db, "command", `auto ${text}`);
+			say(`Sent "auto ${text}" to the run. If no opencode process serves this directory, use: ocsec resume, then /auto ${text}.`);
 			db.close();
 			return 0;
 		}

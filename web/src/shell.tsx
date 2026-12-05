@@ -314,6 +314,11 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 								onChange={(v) => navigate(href({ view: route.view, run: Number(v) }, undefined))}
 							/>
 							{run && <span class="topbar__elapsed small num">{runTime(run, now)}</span>}
+							{run?.auto && !run.ended_at && (
+								<span class="topbar__auto small" title="Auto mode: requests you do not answer in time are answered by a reviewer model that goes by what you wrote. Its decisions are listed in the run's report.">
+									Auto
+								</span>
+							)}
 						</div>
 					)}
 					<span class={runs.length ? undefined : "topbar__push"}>

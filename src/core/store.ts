@@ -44,6 +44,8 @@ export interface RunRow {
 	paused_at?: string | null;
 	/** Time spent paused before the current pause; not counted as run time. */
 	paused_ms?: number;
+	/** 1 while the run is in auto mode (docs/DESIGN.md §36). Absent in a database not yet migrated. */
+	auto_mode?: number;
 }
 
 export interface NodeRow<B = Record<string, any>> {
@@ -547,7 +549,17 @@ export function setRunLanguage(db: Db, runId: number, language: RunLanguage): vo
 	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`run_language:${runId}`, JSON.stringify(language));
 }
 
-export function createRun(db: Db, input: { request: string; sessionId?: string; language?: RunLanguage }): RunRow {
+/** Switch the run's auto mode (docs/DESIGN.md §36). Returns false when it was already so. */
+export function setRunAuto(db: Db, runId: number, on: boolean, actor = "user"): boolean {
+	return transaction(db, () => {
+		const r = db.prepare("UPDATE runs SET auto_mode = ? WHERE id = ? AND auto_mode <> ?").run(on ? 1 : 0, runId, on ? 1 : 0);
+		if (!Number(r.changes)) return false;
+		addEvent(db, runId, "auto_mode", actor, `auto mode ${on ? "on" : "off"}`);
+		return true;
+	});
+}
+
+export function createRun(db: Db, input: { request: string; sessionId?: string; language?: RunLanguage; auto?: boolean }): RunRow {
 	return transaction(db, () => {
 		const live = getLiveRun(db);
 		if (live) fail(`run #${live.id} is still ${live.status}; stop or resume it first`);
@@ -557,6 +569,7 @@ export function createRun(db: Db, input: { request: string; sessionId?: string; 
 		const id = Number(r.lastInsertRowid);
 		if (input.language) setRunLanguage(db, id, input.language);
 		addEvent(db, id, "run_status", "user", `run started: ${input.request}`);
+		if (input.auto) setRunAuto(db, id, true, "system");
 		return getRun(db, id)!;
 	});
 }

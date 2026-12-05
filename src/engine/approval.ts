@@ -85,16 +85,22 @@ export function applyPolicyAnswer(db: Db, requestId: number): Record<string, unk
 	const inForce = previous ? `version ${previous.version}` : "none (all connections are refused)";
 	if (req.state === "pending") return { approved: false, pending: true, request_id: req.id, in_force: inForce };
 	const approved = req.state === "answered" && req.answer?.approved === true;
+	// Answered by auto mode's reviewer (docs/DESIGN.md §36): said to the one who asked, with its reason.
+	const auto = req.via === "auto";
+	const byAuto = auto ? { answered_by: "auto mode's reviewer, in the place of the user, who did not answer", ...(req.answer?.reason ? { reason: String(req.answer.reason) } : {}) } : {};
 	if (req.payload.applied) return { approved, request_id: req.id, in_force: inForce, ...(req.payload.saved_version ? { version: req.payload.saved_version } : {}) };
 	if (!approved) {
 		const feedback = String(req.answer?.feedback ?? req.answer?.reason ?? "").trim();
-		addEvent(db, req.run_id, "policy_rejected", "user", `policy draft v${req.payload.version} rejected${feedback ? `: ${truncate(feedback, 200)}` : ""}`);
+		addEvent(db, req.run_id, "policy_rejected", auto ? "auto" : "user", `policy draft v${req.payload.version} rejected${auto ? " by auto mode" : ""}${feedback ? `: ${truncate(feedback, 200)}` : ""}`);
 		markApplied(db, req.id);
 		return {
 			approved: false,
 			feedback: feedback || "(no feedback given)",
+			...byAuto,
 			in_force: inForce,
-			next: "Nothing changed. Revise the rules with the user's feedback and call security_request_policy_approval again, or ask the user what they want.",
+			next: auto
+				? "Nothing changed. Request the rules again without what the feedback names; do not request the same rules again."
+				: "Nothing changed. Revise the rules with the user's feedback and call security_request_policy_approval again, or ask the user what they want.",
 		};
 	}
 	const policy = req.payload.policy as Policy;
@@ -103,6 +109,7 @@ export function applyPolicyAnswer(db: Db, requestId: number): Record<string, unk
 	return {
 		approved: true,
 		version: saved,
+		...byAuto,
 		policy: renderPolicy(policy),
 		...(req.payload.warnings?.length ? { warnings: req.payload.warnings } : {}),
 		next: "The policy is in force for every command of this run.",

@@ -57,7 +57,8 @@ export function savePolicy(db: Db, runId: number, policy: Policy, reason: string
 			JSON.stringify(approval),
 			approval.at || nowIso(),
 		);
-		addEvent(db, runId, "policy_approved", "user", `policy v${version} approved: ${policy.rules.length} rule(s), ${policy.advisories.length} advisory(ies)`);
+		const auto = approval.method === "auto" || approval.method === "request:auto";
+		addEvent(db, runId, "policy_approved", auto ? "auto" : "user", `policy v${version} approved${auto ? " by auto mode" : ""}: ${policy.rules.length} rule(s), ${policy.advisories.length} advisory(ies)`);
 		return version;
 	});
 }

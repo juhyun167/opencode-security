@@ -10,6 +10,9 @@ import { runDirOf } from "../core/paths.ts";
 import { resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
 import { getLiveRun, getRun, isLive, pendingContinuation, requireLiveRun, ReviewError, type RunRow, setPendingConfirmation, truncate } from "../core/store.ts";
 import { applyPolicyAnswer, draftPolicyRequest } from "../engine/approval.ts";
+import { draftLoginRequest, type LoginEnv, loginConsent, loginNotice, type LoginParams } from "../engine/login.ts";
+import { markApplied } from "../core/ext.ts";
+import { addEvent } from "../core/store.ts";
 import { browserToolDescription } from "../browser/tool.ts";
 import { ROUND_ENDING_NOTE } from "../prompts.ts";
 import { ghidraToolDescriptions } from "../ghidra/tool.ts";
@@ -31,6 +34,12 @@ export interface CallContext extends ToolContext {
 	ghidra?: Record<"open" | "reference" | "call" | "close", (args: Record<string, unknown>) => Promise<string>>;
 	/** Probe the Ghidra server again, so an approval reads its present state. */
 	refreshGhidra?: () => Promise<unknown>;
+	/** The user's login window (docs/DESIGN.md §26.7). Absent where this process cannot open one. */
+	login?: {
+		env(run: RunRow): LoginEnv;
+		/** Open the window for a login request the user agreed to; questions while it is open go through ask. */
+		run(request: UserRequest, ask?: (request: UserRequest) => Promise<UserRequest>): Promise<Record<string, unknown>>;
+	};
 }
 
 export interface SecTool {
@@ -156,7 +165,7 @@ const CONTROL_TOOLS: SecTool[] = [
 				return { approved: false, request_id: req.id, note: "No interactive client answered, so nothing was approved. Tell the user that the policy needs their approval (the terminal wrapper ocsec or the opencode terminal UI shows it)." };
 			}
 			if (result.approved && run.status === "scoping") result.next = "Call security_define_run once the scope and goals are confirmed. Shell commands now follow this policy.";
-			else if (result.approved) ctx.engine.trigger({ notice: `The user approved policy v${result.version} (requested through the front session). It is in force for every worker; tell running workers with security_steer_intent if it matters to their work.` });
+			else if (result.approved) ctx.engine.trigger({ notice: `${result.answered_by ? "Auto mode's reviewer approved, in the user's place," : "The user approved"} policy v${result.version} (requested through the front session). It is in force for every worker; tell running workers with security_steer_intent if it matters to their work.` });
 			return result;
 		},
 	},
@@ -171,9 +180,57 @@ const CONTROL_TOOLS: SecTool[] = [
 			if (!req || req.run_id !== run.id) throw new ReviewError(`request #${a.request_id} is not a request of this run. Pending: ${pendingRequests(ctx.db, run.id).map((r) => `#${r.id}`).join(", ") || "none"}`);
 			if (req.kind === "policy") throw new ReviewError("this is a policy request: present it with security_request_policy_approval and request_id");
 			if (req.state === "pending") await ctx.ask(req);
+			// A login the user agreed to: the window opens now, and its questions are shown the same way.
+			const login = getRequest(ctx.db, req.id)!;
+			if (login.kind === "login" && login.state === "answered" && !login.payload.applied && loginConsent(login.answer?.choice).open && ctx.login) {
+				markApplied(ctx.db, login.id);
+				const params = login.payload.params as LoginParams;
+				let result: Record<string, unknown>;
+				try {
+					result = await ctx.login.run(login, ctx.ask);
+				} catch (error) {
+					ctx.engine.trigger({ notice: `Your login request #${login.id} ("${params.name}") could not be carried out: ${truncate((error as Error).message, 300)}. Nothing was saved. Ask the user with security_request_user_decision how to go on.` });
+					throw error;
+				}
+				ctx.engine.trigger({ notice: loginNotice(login.id, params, result) });
+				return { request_id: login.id, ...result, note: "The planner is told the result in its next round." };
+			}
 			ctx.engine.applyAnswers();
 			const done = getRequest(ctx.db, req.id)!;
 			return { request_id: req.id, state: done.state, answer: done.answer, note: done.state === "pending" ? "No interactive client answered; the request is still pending." : "The planner is told the answer in its next round." };
+		},
+	},
+	{
+		name: "request_user_login",
+		access: ["front:attending", "planner"],
+		description:
+			"Have the user log in to the target in a browser window when only a person can (MFA, CAPTCHA, bot protection, single sign-on). opencode-security opens the window on this machine; only the user controls it, and its traffic follows the approved rules. When the user is done, the cookies and storage are saved under name; workers see the saved login in security_get_assignment (user_logins) and load it with state-load. Needs an approved browser.use rule. The user may let the window also reach hosts no rule covers (an identity provider, CDNs) for this login only; those hosts come back as observed_hosts, and workers still cannot reach them until they are requested with security_request_policy_approval. One request per account. Called by the planner it returns pending, and a later round is told what was saved and whether the session is logged in; called by the front session it waits and returns what was saved (cookie domains and counts, never values), logged_in, observed_hosts and refused hosts.",
+		input: {
+			name: z.string().describe("Name for the saved login, e.g. alice or admin (letters, digits, - and _)"),
+			url: z.string().describe("Page where the login starts"),
+			reason: z.string().min(3).describe("Which account to log in with and what for, shown to the user"),
+			check_url: z.string().optional().describe("A page only a logged-in user can open (inbox, account settings); the window opens it before saving to check the session. Without it a session that is not logged in is saved unnoticed"),
+		},
+		handler: async (ctx, a) => {
+			const run = requireLiveRun(ctx.db);
+			if (!ctx.login) throw new ReviewError("this opencode-security process cannot open a login window");
+			const planner = ctx.binding.role === "planner";
+			const req = draftLoginRequest(ctx.db, run, a, planner ? "planner" : "front", ctx.login.env(run));
+			if (planner) {
+				await ctx.engine.announceRequest(req);
+				return { pending: true, request_id: req.id, next: "The login window is offered to the user. Do not wait, and do not dispatch work that needs this login yet: a later round is told the result." };
+			}
+			const answered = await ctx.ask(req);
+			const params = req.payload.params as LoginParams;
+			if (answered.via === "auto") return { saved: false, away: true, note: String(answered.answer?.reason ?? "Nobody answered (auto mode: the user is away). A login by the user is not possible for now.") };
+			if (answered.state !== "answered") return { saved: false, note: `The user did not answer (${String(answered.answer?.reason ?? "no interactive client is attached")}). Nothing was opened.` };
+			if (!loginConsent(answered.answer?.choice).open) {
+				addEvent(ctx.db, run.id, "user_login_declined", "user", `login "${params.name}" declined`);
+				return { saved: false, note: "The user declined to open the login window. Ask what they want instead." };
+			}
+			const result = await ctx.login.run(answered, ctx.ask);
+			if (run.status !== "scoping") ctx.engine.trigger({ notice: loginNotice(req.id, params, result, true) });
+			return result;
 		},
 	},
 	{
@@ -234,7 +291,7 @@ const CONTROL_TOOLS: SecTool[] = [
 		name: "request_user_decision",
 		access: ["planner"],
 		description:
-			"Ask the user something only they can decide (for example whether to abandon goals no reasonable direction remains for, or which of two readings of the request they mean). You cannot wait for the answer: the question is shown to the user and a later round is told the answer. Give 2-4 options; the user may also type an answer. To ask about abandoning goals, name them in goal_ids and include an option whose label starts with \"Abandon\".",
+			"Ask the user something only they can decide (for example whether to abandon goals no reasonable direction remains for, or which of two readings of the request they mean). It only asks; nothing is done for the user, so offer no option that needs opencode-security to act (a login: security_request_user_login). You cannot wait for the answer: the question is shown to the user and a later round is told the answer. Give 2-4 options; the user may also type an answer. To ask about abandoning goals, name them in goal_ids and include an option whose label starts with \"Abandon\".",
 		input: {
 			question: z.string().min(10).describe("Complete question with the facts the user needs to decide"),
 			options: z.array(optionSchema).min(2).max(4),

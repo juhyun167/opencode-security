@@ -128,7 +128,7 @@ test("a database from before the front session was an actor accepts it after the
 		try {
 			insertActivity(db, { run_id: run.id, intent_id: null, actor: "front", kind: "say", summary: "The review has started." });
 			assert.deepEqual((db.prepare("SELECT actor, summary FROM run_activity WHERE run_id = ? ORDER BY id").all(run.id) as Array<{ actor: string; summary: string }>).map((r) => `${r.actor}: ${r.summary}`), ["planner: An earlier reply.", "front: The review has started."]);
-			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "12");
+			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "13");
 		} finally {
 			db.close();
 		}

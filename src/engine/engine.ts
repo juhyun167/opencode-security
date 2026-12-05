@@ -17,6 +17,9 @@ import {
 	liveBinding,
 	liveBindings,
 	markApplied,
+	answerRequest,
+	autoKeptGoals,
+	getRequest,
 	openLeads,
 	openRound,
 	pendingRequests,
@@ -63,6 +66,8 @@ import {
 	markIntentResumed,
 	maxEventId,
 	MODEL_API_PAUSE,
+	pauseReason,
+	setRunAuto,
 	type NodeRow,
 	pendingContinuation,
 	queueIntents,
@@ -86,6 +91,8 @@ import {
 import { attentionMessage, continueMessage, continueWorkerMessage, finalMessage, kickoffMessage, RESTART_NOTE, roundMessage, stallMessage, workerTask } from "../prompts.ts";
 import { labelPack } from "../report/label-pack.ts";
 import { applyPolicyAnswer } from "./approval.ts";
+import { LOGIN_DECLINE, loginConsent, loginNotice, type LoginParams } from "./login.ts";
+import { AUTO_RETRY_MINUTES, type AutoComplete, autoContext, autoJudge, type AutoOption, type AutoQuestion, autoRetryable, type AutoVerdict } from "./auto.ts";
 
 export interface ModelRef {
 	providerID: string;
@@ -122,10 +129,29 @@ export interface EngineHost {
 	stopSidecar(sessionId: string): void;
 	/** The front session's hold (docs/DESIGN.md §4.7) is released: the run ended or something needs the user. */
 	releaseFront?(sessionId: string): void;
+	/**
+	 * Open the user's login window for a login request the user agreed to (docs/DESIGN.md §26.7), and
+	 * resolve with what it ended with (src/engine/login.ts recordLogin).
+	 */
+	userLogin?(request: UserRequest): Promise<Record<string, unknown>>;
+	/**
+	 * Auto mode's reviewer (docs/DESIGN.md §36): one model call without tools. Absent where this process
+	 * cannot make one; requests then wait for the user.
+	 */
+	complete?(system: string, user: string, runId: number): Promise<string>;
 	log?(message: string): void;
 }
 
 const MAX_STALL_INTERVENTIONS = 2;
+/** Auto mode: how often the reviewer is asked about one request before it is left to the user. */
+const AUTO_REVIEW_TRIES = 3;
+/** Auto mode: how often the planner is started again when it leaves goals open with nothing in progress. */
+const AUTO_STALL_TRIES = 2;
+/** Auto mode: how often the reviewer keeps a goal before a further request to abandon it needs new facts. */
+const AUTO_KEEP_TRIES = 2;
+/** Auto mode: tries to go on count anew after this long without one. */
+const AUTO_TRIES_FORGOTTEN_MS = 30 * 60_000;
+const AUTO_OTHER = "Other (type an answer)";
 /** A round that failed while pausing on model API errors is off is tried again after this long. */
 export const FAILED_ROUND_RETRY_MS = 60_000;
 /** Failed rounds in a row before the user is told (with pausing on model API errors off). */
@@ -197,6 +223,26 @@ export class Engine {
 	private ticker: ReturnType<typeof setInterval> | undefined;
 	private ticks = 0;
 	private firstRound = false;
+	// ── auto mode (docs/DESIGN.md §36) ──
+	/** /security-review auto on|off while no run is live: what the next run of this process starts with. */
+	autoNext: boolean | undefined;
+	/** Tests: how long a request waits before auto mode answers it, instead of autoModeWaitSeconds; also the unit of its retry waits. */
+	autoWaitMs: number | undefined;
+	/** Since when auto mode answers for the live run (it counts a request's wait from then at the earliest). */
+	private autoSince: number | undefined;
+	/** Requests the reviewer is deciding now, failed reviews per request, and requests left to the user. */
+	private autoDeciding = new Set<number>();
+	private autoFailed = new Map<number, number>();
+	private autoLeft = new Set<number>();
+	private autoNotBefore = new Map<number, number>();
+	/** A login went unanswered in auto mode: nobody is there until the user shows up again. */
+	private userAway: string | undefined;
+	/** What the user last said to the front session, for requests that come from carrying it out. */
+	private lastUserText: string | undefined;
+	private autoTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Automatic tries to go on (after a failure, or with nothing in progress), and when the last one was. */
+	private autoTries = 0;
+	private autoTriedAt = 0;
 
 	private readonly failedRoundRetryMs: number;
 
@@ -244,7 +290,7 @@ export class Engine {
 	 * Start a run for the user's request in the front session. `sandbox`: "enforced", or the reason the
 	 * user accepted running without it. Returns the first message for the front agent.
 	 */
-	async startRun(input: { request: string; frontSessionId: string; sandbox: { enforced: true } | { enforced: false; reason: string }; upstream?: string; web?: string }): Promise<{ run: RunRow; kickoff: string }> {
+	async startRun(input: { request: string; frontSessionId: string; sandbox: { enforced: true } | { enforced: false; reason: string }; upstream?: string; web?: string; auto?: boolean }): Promise<{ run: RunRow; kickoff: string }> {
 		const db = this.db;
 		const live = getLiveRun(db);
 		if (live)
@@ -252,7 +298,8 @@ export class Engine {
 				isPaused(live) ? `run #${live.id} is paused. Resume it or stop it first.` : `run #${live.id} is still ${live.status}. Stop it first, or resume it.`,
 			);
 		const fixed = this.config.outputLanguage !== "auto";
-		const run = createRun(db, { request: input.request, sessionId: input.frontSessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(input.request), fixed } });
+		const run = createRun(db, { request: input.request, sessionId: input.frontSessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(input.request), fixed }, auto: input.auto ?? this.autoNext ?? this.config.autoMode });
+		this.autoReset();
 		setEnforcement(db, run.id, {
 			sandbox: input.sandbox.enforced ? "enforced" : "disabled",
 			...(input.sandbox.enforced ? {} : { reason: input.sandbox.reason }),
@@ -428,6 +475,7 @@ export class Engine {
 				overview: renderOverviewText(db, run.id),
 				undispatched: listIntents(db, run.id, ["open"]).map((i) => i.seq),
 				...(stall ? { stall } : {}),
+				...(this.autoOn(run) ? { autoWaitSeconds: Math.max(1, Math.round(this.autoWait() / 1000)) } : {}),
 			});
 			let sessionId: string;
 			try {
@@ -507,6 +555,7 @@ export class Engine {
 		if (after.status === "active" && open > 0 && counts.running + counts.queued === 0 && !pendingRequests(db, after.id).length && !this.triggers.pending) {
 			if (this.stallCount >= MAX_STALL_INTERVENTIONS) {
 				this.stallCount = 0;
+				if (this.autoGoOn(after.id, "stalled")) return;
 				setRunStatus(db, after.id, "needs_attention", "system", "no work in progress while goals remain open");
 				await this.tellFront(after.id, attentionMessage(after.id, open));
 				return;
@@ -530,6 +579,7 @@ export class Engine {
 		this.failedRounds++;
 		if (this.failedRounds >= MAX_FAILED_ROUNDS) {
 			this.failedRounds = 0;
+			if (this.autoGoOn(runId, "rounds_failed", reason)) return;
 			const db = this.db;
 			const run = getRun(db, runId);
 			if (!run || !isLive(run)) return;
@@ -884,7 +934,11 @@ First record anything you already learned with security_record_facts, then conti
 		if (!run || isPaused(run) || this.finishing || this.pausing) return;
 		const done = await this.pause("system", reason);
 		if (!done) return;
-		await this.tellFront(run.id, `[opencode-security] Run #${run.id} paused: ${reason}. ${done.running ? `${plural(done.running, "worker")} stopped; their sessions are kept. ` : ""}Tell the user; "/security-review resume" continues the run when the cause is gone.`);
+		const later = this.autoResumeLater(reason);
+		await this.tellFront(
+			run.id,
+			`[opencode-security] Run #${run.id} paused: ${reason}. ${done.running ? `${plural(done.running, "worker")} stopped; their sessions are kept. ` : ""}${later ? `${later} Tell the user;` : "Tell the user;"} "/security-review resume" continues the run when the cause is gone.`,
+		);
 		const front = frontSession(this.db, run.id);
 		if (front) this.host.releaseFront?.(front);
 	}
@@ -900,7 +954,7 @@ First record anything you already learned with security_record_facts, then conti
 	}
 
 	/** Continue the live run: a paused one, or one left behind by a restart. Returns what to tell the user. */
-	async resume(frontSessionId: string | undefined, message = ""): Promise<string> {
+	async resume(frontSessionId: string | undefined, message = "", by: "user" | "auto" = "user"): Promise<string> {
 		const db = this.db;
 		const live = this.liveRun();
 		if (!live) throw new ReviewError('there is no paused or live run to resume. "/security-review continue <message>" reopens a run that has ended.');
@@ -909,7 +963,8 @@ First record anything you already learned with security_record_facts, then conti
 		let held: NodeRow[];
 		this.resuming = true;
 		try {
-			if (wasPaused) setRunResumed(db, live.id, "user", message ? "by the user, with a message" : "by the user");
+			if (wasPaused) setRunResumed(db, live.id, by === "auto" ? "system" : "user", by === "auto" ? "by auto mode, after a model API failure" : message ? "by the user, with a message" : "by the user");
+			if (by === "user") this.autoStop();
 			const pending = { ids: this.triggers.ids, started: this.triggers.started, notices: this.triggers.notices, force: this.triggers.force };
 			await this.enter(getRun(db, live.id)!);
 			Object.assign(this.triggers, pending);
@@ -943,7 +998,7 @@ First record anything you already learned with security_record_facts, then conti
 			}
 			this.trigger({
 				force: true,
-				notice: `The run was ${wasPaused ? "paused and the user resumed it" : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${direction}`,
+				notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${direction}`,
 			});
 		}
 		return `run #${live.id} resumed.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}${kept}`;
@@ -1033,6 +1088,7 @@ First record anything you already learned with security_record_facts, then conti
 
 	private leave(runId: number): void {
 		this.stopTimers();
+		this.autoStop();
 		this.triggers.clear();
 		for (const t of this.workerTimers.values()) clearTimeout(t);
 		this.workerTimers.clear();
@@ -1082,12 +1138,284 @@ First record anything you already learned with security_record_facts, then conti
 		return shown;
 	}
 
+	// ── auto mode (docs/DESIGN.md §36) ────────────────────────────
+
+	private autoWait(): number {
+		return this.autoWaitMs ?? this.config.autoModeWaitSeconds * 1000;
+	}
+
+	/** Forget what auto mode knew about the user and its tries (a new run, or the user switched it). */
+	private autoReset(): void {
+		this.userAway = undefined;
+		this.autoTries = 0;
+		this.autoFailed.clear();
+		this.autoLeft.clear();
+		this.autoNotBefore.clear();
+	}
+
+	private autoStop(): void {
+		if (this.autoTimer) clearTimeout(this.autoTimer);
+		this.autoTimer = undefined;
+	}
+
+	/**
+	 * Auto mode answers for the user: it is on for the live run, and the scope and the first rules are
+	 * confirmed (a continued run that waits for what its instruction adds counts too).
+	 */
+	autoOn(run = this.liveRun()): boolean {
+		if (!run || !isLive(run) || !run.auto_mode) return false;
+		return run.status !== "scoping" || (!!run.scope_confirmed_at && !!pendingContinuation(this.db, run.id));
+	}
+
+	/** /security-review auto: which it is, for the live run or else for the next run. */
+	autoStatus(): string {
+		const live = this.liveRun();
+		const on = live ? !!live.auto_mode : (this.autoNext ?? this.config.autoMode);
+		const wait = Math.max(1, Math.round(this.autoWait() / 1000));
+		return `auto mode is ${on ? "on" : "off"}${live ? ` for run #${live.id}` : " for the next run"}.${
+			on ? ` After the scope and the first rules are confirmed, a request nobody answers within ${wait} s is answered by a reviewer that goes by what the user wrote.` : ""
+		} "/security-review auto ${on ? "off" : "on"}" switches it.`;
+	}
+
+	/** /security-review auto on|off: switch auto mode for the live run, or else for the next run of this process. Returns what to tell the user. */
+	setAuto(on: boolean): string {
+		const db = this.db;
+		const live = this.liveRun();
+		this.autoReset();
+		const wait = Math.max(1, Math.round(this.autoWait() / 1000));
+		if (!live) {
+			this.autoNext = on;
+			return `auto mode is ${on ? "on" : "off"} for the next run started in this opencode process.`;
+		}
+		const changed = setRunAuto(db, live.id, on);
+		if (!on) this.autoStop();
+		if (changed && live.status !== "scoping")
+			this.trigger({ notice: on ? "The user switched auto mode on: they may be away from now on." : "The user switched auto mode off: they answer requests themselves again. A login may be asked for again." });
+		// Paused by a model API failure before it was switched on: auto mode goes on from there.
+		const now = getRun(db, live.id)!;
+		const pause = on && isPaused(now) ? pauseReason(db, live.id) : undefined;
+		const later = pause?.failure ? this.autoResumeLater(pause.reason) : undefined;
+		return `auto mode ${changed ? "is now" : "was already"} ${on ? "on" : "off"} for run #${live.id}.${
+			on
+				? ` Requests nobody answers within ${wait} s are answered by a reviewer that goes by what the user wrote; a login nobody answers counts as not possible.${live.status === "scoping" && !live.scope_confirmed_at ? " The scope and the first rules still wait for the user." : ""}`
+				: " Open requests wait for the user again."
+		}${later ? ` ${later}` : ""}`;
+	}
+
+	/** The user said something to the front session: they are there, and what they said is their latest instruction. */
+	heardUser(text: string): void {
+		const t = text.trim();
+		if (!t || t.startsWith("[opencode-security")) return;
+		if (!t.startsWith("/")) this.lastUserText = t;
+		this.userBack();
+	}
+
+	private userBack(): void {
+		this.autoTries = 0;
+		if (!this.userAway) return;
+		this.userAway = undefined;
+		const run = this.liveRun();
+		if (run?.auto_mode && run.status !== "scoping") this.trigger({ notice: "The user is back: a login by the user may be asked for again." });
+	}
+
+	/** Requests nobody answered in time are answered by auto mode (every tick). */
+	private autoTick(): void {
+		const db = this.db;
+		const run = this.liveRun();
+		if (!run || !this.autoOn(run)) {
+			this.autoSince = undefined;
+			return;
+		}
+		this.autoSince ??= Date.now();
+		// The user answered something since a login went unanswered: they are back.
+		if (this.userAway && db.prepare("SELECT 1 FROM user_requests WHERE state = 'answered' AND via IS NOT NULL AND via <> 'auto' AND answered_at > ? LIMIT 1").get(this.userAway)) this.userBack();
+		const wait = this.autoWait();
+		for (const req of pendingRequests(db, run.id)) {
+			if (this.autoDeciding.has(req.id) || this.autoLeft.has(req.id)) continue;
+			const question = this.autoQuestion(run, req);
+			if (!question) continue;
+			const due = Math.max(Date.parse(req.created_at), this.autoSince, this.autoNotBefore.get(req.id) ?? 0) + (this.autoNotBefore.has(req.id) ? 0 : wait);
+			// A login while the user is away is not asked for at all.
+			if (!(question === "login" && this.userAway) && Date.now() < due) continue;
+			this.autoDeciding.add(req.id);
+			void this.autoDecide(run, req, question)
+				.catch((error) => this.log(`auto mode: request #${req.id}: ${(error as Error).message}`))
+				.finally(() => this.autoDeciding.delete(req.id));
+		}
+	}
+
+	/** How auto mode answers a request: a login is not possible without the user; the others go to the reviewer. Undefined: never. */
+	private autoQuestion(run: RunRow, req: UserRequest): "login" | { kind: AutoQuestion["kind"]; askedBy: "planner" | "front" } | undefined {
+		if (req.asked_by !== "planner" && req.asked_by !== "front") return undefined;
+		if (req.kind === "login") return "login";
+		if (req.kind === "policy") return { kind: "rules", askedBy: req.asked_by };
+		if (req.kind === "decision" && req.asked_by === "planner") return { kind: "question", askedBy: "planner" };
+		// The front session's questions while a continued run waits for what its instruction adds.
+		if (req.kind === "questions" && req.asked_by === "front") return { kind: run.status === "scoping" ? "scope" : "question", askedBy: "front" };
+		return undefined;
+	}
+
+	private async autoDecide(run: RunRow, req: UserRequest, question: "login" | { kind: AutoQuestion["kind"]; askedBy: "planner" | "front" }): Promise<void> {
+		const db = this.db;
+		if (question === "login") {
+			const name = (req.payload.params as LoginParams | undefined)?.name ?? "";
+			const reason = this.userAway
+				? "Nobody is there to log in: an earlier login request went unanswered, and the user has not shown up since."
+				: `Nobody answered within ${Math.max(1, Math.round(this.autoWait() / 1000))} s (auto mode: the user is away). A login by the user is not possible for now.`;
+			if (!answerRequest(db, req.id, { choice: LOGIN_DECLINE, reason }, "auto")) return;
+			this.userAway ??= nowIso();
+			addEvent(db, run.id, "auto_decision", "auto", `login "${name}" (request #${req.id}): not opened, the user is away`);
+			return;
+		}
+		// Auto mode kept these goals twice already and nothing new was recorded since: the user decides.
+		if (req.kind === "decision") {
+			const stuck = autoKeptGoals(db, run.id, (req.payload.goal_ids ?? []) as number[]);
+			if (stuck && stuck.times >= AUTO_KEEP_TRIES && !stuck.newFacts) {
+				this.autoLeft.add(req.id);
+				addEvent(db, run.id, "auto_decision", "auto", `request #${req.id} is left to the user: the goal was kept ${stuck.times} times and no fact was recorded since`);
+				return;
+			}
+		}
+		if (!this.host.complete) {
+			this.autoLeft.add(req.id);
+			this.log(`auto mode: request #${req.id} waits for the user: no model call is available for the reviewer`);
+			return;
+		}
+		const complete: AutoComplete = (system, user) => this.host.complete!(system, user, run.id);
+		const instruction = question.askedBy === "front" ? (run.status === "scoping" ? pendingContinuation(db, run.id)?.message || this.lastUserText : this.lastUserText) : undefined;
+		const decided = await this.autoReview(complete, autoContext(db, run.id, instruction), req, question);
+		if (!decided) {
+			const n = (this.autoFailed.get(req.id) ?? 0) + 1;
+			this.autoFailed.set(req.id, n);
+			// No verdict: the request stays open, and the reviewer is tried again after another wait.
+			this.autoNotBefore.set(req.id, Date.now() + this.autoWait());
+			if (n >= AUTO_REVIEW_TRIES) {
+				this.autoLeft.add(req.id);
+				addEvent(db, run.id, "auto_decision", "auto", `request #${req.id} is left to the user: the reviewer gave no usable answer ${n} times`);
+			}
+			return;
+		}
+		// The user answered in the same moment: their answer stands.
+		if (!answerRequest(db, req.id, decided.answer, "auto")) return;
+		addEvent(db, run.id, "auto_decision", "auto", truncate(`request #${req.id} (${req.title}): ${decided.label}. ${decided.reason}`, 900));
+		this.log(`auto mode answered request #${req.id}: ${decided.label}`);
+	}
+
+	/** The reviewer's verdicts as the answer the request takes. Undefined when one of them is missing. */
+	private async autoReview(
+		complete: AutoComplete,
+		context: string,
+		req: UserRequest,
+		question: { kind: AutoQuestion["kind"]; askedBy: "planner" | "front" },
+	): Promise<{ answer: Record<string, unknown>; label: string; reason: string } | undefined> {
+		const judge = (body: string, options: AutoOption[], q?: string): Promise<AutoVerdict | undefined> => autoJudge(complete, context, { kind: question.kind, askedBy: question.askedBy, body, ...(q ? { question: q } : {}), options });
+		const withNote = (v: AutoVerdict, typed: boolean) => (typed || !v.note ? v.reason : `${v.reason} ${v.note}`);
+		if (req.kind === "policy") {
+			const v = await judge(req.body, [{ label: "Approve" }, { label: "Reject", description: "nothing changes; say in note what crosses which words of the user", typed: "optional" }]);
+			if (!v) return undefined;
+			const approved = v.choice === 0;
+			return { answer: { approved, ...(!approved && v.note ? { feedback: v.note } : {}), reason: withNote(v, !approved) }, label: approved ? "approved" : "rejected", reason: withNote(v, false) };
+		}
+		if (req.kind === "decision") {
+			const labels = (req.payload.options ?? []) as string[];
+			const descriptions = (req.payload.descriptions ?? []) as string[];
+			const v = await judge(String(req.payload.question ?? req.body), [...labels.map((label, i) => ({ label, ...(descriptions[i] ? { description: descriptions[i] } : {}) })), { label: AUTO_OTHER, typed: "required" }]);
+			if (!v) return undefined;
+			const typed = v.choice === labels.length;
+			const choice = typed ? v.note : labels[v.choice]!;
+			return { answer: { choice, ...(typed ? { typed: true } : {}), reason: withNote(v, typed) }, label: truncate(choice, 200), reason: withNote(v, typed) };
+		}
+		if (req.kind === "questions") {
+			const questions = (req.payload.questions ?? []) as Array<{ question: string; options: Array<{ label: string; description?: string }> }>;
+			const answers: string[][] = [];
+			const reasons: string[] = [];
+			for (const q of questions) {
+				const v = await judge(q.question, [...q.options.map((o) => ({ label: o.label, ...(o.description ? { description: o.description } : {}) })), { label: AUTO_OTHER, typed: "required" }]);
+				if (!v) return undefined;
+				const typed = v.choice === q.options.length;
+				answers.push([typed ? v.note : q.options[v.choice]!.label]);
+				reasons.push(withNote(v, typed));
+			}
+			return { answer: { answers, reason: reasons.join(" ") }, label: answers.map((a) => a.join(", ")).join(" / "), reason: reasons.join(" ") };
+		}
+		return undefined;
+	}
+
+	/** How long until auto mode's next try to go on, or undefined when it has given up. Tries count anew after a quiet half hour. */
+	private autoDelay(reason: string): number | undefined {
+		if (Date.now() - this.autoTriedAt > AUTO_TRIES_FORGOTTEN_MS) this.autoTries = 0;
+		if (!autoRetryable(reason) || this.autoTries >= AUTO_RETRY_MINUTES.length) return undefined;
+		return AUTO_RETRY_MINUTES[this.autoTries]! * (this.autoWaitMs ?? 60_000);
+	}
+
+	/**
+	 * The run paused because the model API failed: in auto mode it is resumed after a wait that grows
+	 * with every try. Returns what to tell the user, or undefined when auto mode is off.
+	 */
+	private autoResumeLater(reason: string): string | undefined {
+		const run = this.liveRun();
+		if (!run || !run.auto_mode || run.status === "scoping") return undefined;
+		const delay = this.autoDelay(reason);
+		if (delay === undefined) {
+			const why = autoRetryable(reason) ? `${AUTO_RETRY_MINUTES.length} tries to go on failed` : "trying again does not cure this failure";
+			addEvent(this.db, run.id, "auto_decision", "auto", `run stays paused: ${why}`);
+			return `Auto mode does not resume it (${why}).`;
+		}
+		this.autoStop();
+		const n = this.autoTries + 1;
+		this.autoTimer = setTimeout(() => {
+			this.autoTimer = undefined;
+			const now = this.liveRun();
+			if (!now || now.id !== run.id || !now.auto_mode || !isPaused(now) || !pauseReason(this.db, now.id)?.failure) return;
+			this.autoTries++;
+			this.autoTriedAt = Date.now();
+			void this.resume(undefined, "", "auto").catch((error) => this.log(`auto mode could not resume run #${run.id}: ${(error as Error).message}`));
+		}, delay);
+		this.autoTimer.unref?.();
+		return `Auto mode resumes it in ${Math.round(delay / 60_000) || "under 1"} min (try ${n} of ${AUTO_RETRY_MINUTES.length}).`;
+	}
+
+	/**
+	 * The run would wait for the user (nothing in progress while goals are open, or its rounds failed). In
+	 * auto mode the planner is started again instead, a bounded number of times. True when it was.
+	 */
+	private autoGoOn(runId: number, reason: "stalled" | "rounds_failed", detail = ""): boolean {
+		const run = this.liveRun();
+		if (!run || run.id !== runId || !this.autoOn(run)) return false;
+		if (reason === "stalled") {
+			if (Date.now() - this.autoTriedAt > AUTO_TRIES_FORGOTTEN_MS) this.autoTries = 0;
+			if (this.autoTries >= AUTO_STALL_TRIES) return false;
+			this.autoTries++;
+			this.autoTriedAt = Date.now();
+			addEvent(this.db, runId, "auto_decision", "auto", "goals are open and nothing is in progress: the planner was started again instead of waiting for the user");
+			this.trigger({
+				force: true,
+				notice:
+					"Auto mode: goals are open, nothing is in progress, and the user is away. Do not leave it so. Dispatch work toward the open goals from a side not tried yet (another entry point, another tool, the source instead of the running target or the reverse, a way around what blocks it). Only when the recorded facts show a goal is technically out of reach, ask with security_request_user_decision whether to abandon it; the reviewer answers in the user's place.",
+			});
+			return true;
+		}
+		const delay = this.autoDelay(detail);
+		if (delay === undefined) return false;
+		this.autoStop();
+		this.autoTries++;
+		this.autoTriedAt = Date.now();
+		this.log(`auto mode: the planner of run #${runId} is started again in ${Math.round(delay / 1000)} s`);
+		this.autoTimer = setTimeout(() => {
+			this.autoTimer = undefined;
+			if (this.autoOn()) this.trigger({ force: true });
+		}, delay);
+		this.autoTimer.unref?.();
+		return true;
+	}
+
 	// ── periodic checks ───────────────────────────────────────────
 
 	private async tick(): Promise<void> {
 		this.ticks++;
 		try {
 			if (this.ticks % 2 === 0) this.checkRefusals();
+			this.autoTick();
 			this.applyAnswers();
 			if (this.ticks % 5 === 0) await this.checkCompletion();
 		} catch (error) {
@@ -1104,11 +1432,16 @@ First record anything you already learned with security_record_facts, then conti
 			if (req.asked_by !== "planner") continue; // the front's requests are applied by the tool that waits for them
 			if (req.kind === "policy") {
 				const r = applyPolicyAnswer(db, req.id);
+				const auto = req.via === "auto";
+				const who = auto ? "Auto mode's reviewer (the user did not answer)" : "The user";
 				this.trigger({
 					notice: r.approved
-						? `The user approved your policy request #${req.id}: policy v${r.version} is in force. Tell running workers with security_steer_intent if it matters to their work.`
-						: `The user rejected your policy request #${req.id}${r.feedback ? ` with this feedback: ${r.feedback}` : ""}. Nothing changed; do not propose the same rules again.`,
+						? `${who} approved your policy request #${req.id}: policy v${r.version} is in force. Tell running workers with security_steer_intent if it matters to their work.`
+						: `${who} rejected your policy request #${req.id}${r.feedback ? ` with this feedback: ${truncate(String(r.feedback), 600)}` : ""}${auto && r.reason && r.reason !== r.feedback ? ` Reason: ${truncate(String(r.reason), 400)}` : ""}. Nothing changed; ${auto ? "request the rules again without what the feedback names, and do not" : "do not"} propose the same rules again.`,
 				});
+			} else if (req.kind === "login") {
+				markApplied(db, req.id);
+				this.applyLogin(req);
 			} else {
 				markApplied(db, req.id);
 				const a = req.answer ?? {};
@@ -1116,7 +1449,9 @@ First record anything you already learned with security_record_facts, then conti
 					notice:
 						req.state === "cancelled"
 							? `Your request #${req.id} ("${truncate(req.title, 120)}") was cancelled without an answer.`
-							: `The user answered your request #${req.id} ("${truncate(req.title, 120)}"): ${truncate(String(a.choice ?? JSON.stringify(a)), 300)}${a.feedback ? ` (${truncate(String(a.feedback), 300)})` : ""}.`,
+							: req.via === "auto"
+								? `Auto mode's reviewer answered your request #${req.id} ("${truncate(req.title, 120)}") in the place of the user, who did not answer: ${truncate(String(a.choice ?? ""), 300)}. ${truncate(String(a.reason ?? ""), 1500)}`
+								: `The user answered your request #${req.id} ("${truncate(req.title, 120)}"): ${truncate(String(a.choice ?? JSON.stringify(a)), 300)}${a.feedback ? ` (${truncate(String(a.feedback), 300)})` : ""}.`,
 				});
 			}
 		}
@@ -1159,11 +1494,45 @@ First record anything you already learned with security_record_facts, then conti
 		return { version };
 	}
 
-	/** A request of the planner was created: the front session is told, unless a terminal wrapper shows it. */
+	/** A request of the planner (or of opencode-security itself) was created: the front session is told, unless a terminal shows it. */
 	async announceRequest(req: UserRequest): Promise<void> {
 		if (clientAttached(this.db)) return;
 		const how = req.kind === "policy" ? `security_request_policy_approval with request_id ${req.id}` : `security_present_request with request_id ${req.id}`;
-		await this.tellFront(req.run_id, `[opencode-security] The planner needs the user: request #${req.id} (${req.kind}): ${truncate(req.title, 160)}. Present it to the user now with ${how}.`);
+		const who = req.asked_by === "system" ? "opencode-security" : "The planner";
+		await this.tellFront(req.run_id, `[opencode-security] ${who} needs the user: request #${req.id} (${req.kind}): ${truncate(req.title, 160)}. Present it to the user now with ${how}.`);
+	}
+
+	/** The user answered the planner's login request: the window opens when they agreed, and a later round is told the result. */
+	private applyLogin(req: UserRequest): void {
+		const db = this.db;
+		const params = (req.payload.params ?? {}) as LoginParams;
+		const consent = loginConsent(req.answer?.choice);
+		if (req.via === "auto") {
+			this.trigger({ notice: loginNotice(req.id, params, { saved: false, away: true, note: String(req.answer?.reason ?? "") }) });
+			return;
+		}
+		if (req.state !== "answered" || !consent.open) {
+			if (req.state === "answered") addEvent(db, req.run_id, "user_login_declined", "user", `login "${params.name}" declined`);
+			this.trigger({
+				notice:
+					req.state === "answered"
+						? `The user declined your login request #${req.id} ("${params.name}")${String(req.answer?.choice ?? "").trim() && String(req.answer?.choice).trim() !== LOGIN_DECLINE ? ` and said: ${truncate(String(req.answer?.choice), 300)}` : ""}. Nothing was saved; do not ask for the same login again unless the user asks. Go on with work that needs no login of the user, or ask with security_request_user_decision how to go on.`
+						: `Your login request #${req.id} ("${params.name}") was cancelled without an answer${req.answer?.reason ? ` (${truncate(String(req.answer.reason), 200)})` : ""}. Nothing was saved.`,
+			});
+			return;
+		}
+		if (!this.host.userLogin) {
+			this.trigger({ notice: `Your login request #${req.id} ("${params.name}") could not be carried out: this opencode-security process cannot open a login window. Nothing was saved.` });
+			return;
+		}
+		void this.host
+			.userLogin(req)
+			.then((result) => this.trigger({ notice: loginNotice(req.id, params, result) }))
+			.catch((error) =>
+				this.trigger({
+					notice: `Your login request #${req.id} ("${params.name}") could not be carried out: ${truncate((error as Error).message, 300)}. Nothing was saved. Do not ask for the same login again until this is solved; ask the user with security_request_user_decision how to go on.`,
+				}),
+			);
 	}
 
 	/** Flag workers that keep hitting the policy, so the planner sees them. */
@@ -1207,6 +1576,8 @@ First record anything you already learned with security_record_facts, then conti
 	 */
 	recordsRemoved(): void {
 		this.stopTimers();
+		this.autoStop();
+		this.autoReset();
 		this.failedRounds = 0;
 		if (this.round?.timeout) clearTimeout(this.round.timeout);
 		this.round = undefined;

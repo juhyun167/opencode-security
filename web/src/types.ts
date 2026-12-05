@@ -20,6 +20,8 @@ export interface RunSummary {
 	/** Set while the run is paused; paused_ms is the time paused before (not run time). */
 	paused_at?: string | null;
 	paused_ms?: number;
+	/** Auto mode: requests nobody answers in time are answered by a reviewer model. */
+	auto?: boolean;
 	/** Stretches that are not run time: ended pauses and the time before a continuation. */
 	gaps?: Array<[string, string]>;
 	/** The times the run was reopened with /security-review continue. */

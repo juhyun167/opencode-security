@@ -36,6 +36,8 @@ export default Plugin.define({
 		const panelHint = () => (panelKey() === "none" ? "the control panel (ctrl+p)" : `the control panel (${panelKey()})`);
 		/** The request whose dialog is open, and those the user closed without answering (offered again in the panel). */
 		let open: number | undefined;
+		/** Closes the dialog of the open request without an answer. */
+		let closeOpen: (() => void) | undefined;
 		const dismissed = new Set<number>();
 		const theme = () => context.theme;
 		const toast = (message: string, variant: "info" | "error" | "success" = "info") => context.ui.toast.show({ title: "Security review", message, variant });
@@ -79,9 +81,11 @@ export default Plugin.define({
 				const done = (value: Choice | "free" | undefined) => {
 					if (settled) return;
 					settled = true;
+					closeOpen = undefined;
 					resolve(value);
 					context.ui.dialog.clear();
 				};
+				closeOpen = () => done(undefined);
 				context.ui.dialog.show(
 					() => {
 						context.keymap.layer(() => ({
@@ -164,7 +168,14 @@ export default Plugin.define({
 
 		const tick = async () => {
 			const next = await refresh();
-			if (open !== undefined) return;
+			if (open !== undefined) {
+				// Answered elsewhere while its dialog is open (the terminal wrapper, the form, or auto mode): the dialog closes.
+				if (closeOpen && !next.requests.some((r) => r.id === open)) {
+					closeOpen();
+					toast(`Request #${open} was answered elsewhere${next.run?.auto ? " (auto mode answers what you do not answer in time)" : ""}.`, "info");
+				}
+				return;
+			}
 			const req = next.requests.find((r) => !dismissed.has(r.id));
 			if (req) void present(req);
 		};
@@ -272,6 +283,13 @@ export default Plugin.define({
 					{ title: "Web UI", description: s.web ? `its address: http://127.0.0.1:${s.web.port}/` : "start it and show its address", value: "web", category: "Review" },
 					...(s.run.live && !s.run.paused ? [{ title: "Pause the run", value: "pause", category: "Run" }] : []),
 					...(s.run.live && s.run.paused ? [{ title: "Resume the run", value: "resume", category: "Run" }] : []),
+					...(s.run.live
+						? [
+								s.run.auto
+									? { title: "Switch auto mode off", description: "requests wait for your answer again", value: "auto off", category: "Run" }
+									: { title: "Switch auto mode on", description: "requests you do not answer in time are answered for you", value: "auto on", category: "Run" },
+							]
+						: []),
 					...(s.run.live ? [{ title: "Stop the run", description: "a partial report is written", value: "stop", category: "Run" }] : []),
 					...(!s.run.live ? [{ title: "Write the consolidated report", description: "./security-review.md", value: "report", category: "Run" }] : []),
 				],

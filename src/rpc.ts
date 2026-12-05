@@ -25,14 +25,14 @@ export const SecurityRpc = {
 
 export interface RpcRequest {
 	id: number;
-	kind: "questions" | "policy" | "decision";
+	kind: "questions" | "policy" | "decision" | "login";
 	title: string;
 	body: string;
 	payload: Record<string, any>;
 }
 
 export interface RpcState {
-	run: { id: number; status: string; live: boolean; paused: boolean } | null;
+	run: { id: number; status: string; live: boolean; paused: boolean; auto?: boolean } | null;
 	/** One line for the prompt's footer; empty when there is nothing to show. */
 	status: string;
 	requests: RpcRequest[];

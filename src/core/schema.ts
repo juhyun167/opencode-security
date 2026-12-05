@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -14,6 +14,34 @@ CREATE TABLE IF NOT EXISTS edges (
   CHECK (src <> dst)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, rel);
+`;
+
+/**
+ * Questions only the user can answer. v13 added the kind 'login': the user logs in in a browser window
+ * opencode-security opens (docs/DESIGN.md §26.7); the CHECK of an older table does not accept it.
+ */
+export const REQUEST_KINDS = ["questions", "policy", "decision", "login"] as const;
+
+export const REQUESTS_SQL = `
+-- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for,
+-- and logins only the user can complete.
+-- body is what was shown; digest is its hash; via says where the answer came from.
+CREATE TABLE IF NOT EXISTS user_requests (
+  id          INTEGER PRIMARY KEY,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN (${REQUEST_KINDS.map((k) => `'${k}'`).join(",")})),
+  asked_by    TEXT NOT NULL,              -- front | planner | system
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  payload     TEXT NOT NULL DEFAULT '{}',
+  digest      TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
+  answer      TEXT,
+  via         TEXT,                       -- cli | form | tui | auto
+  created_at  TEXT NOT NULL,
+  answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
 `;
 
 /** v11: the planner's notes are kind 'note' (they were 'decision' up to v10), and each entry names the planner round it was made in. */
@@ -73,7 +101,8 @@ CREATE TABLE IF NOT EXISTS runs (
   end_reason           TEXT,
   report_path          TEXT,
   paused_at            TEXT,            -- set while the run is paused (docs/DESIGN.md §31)
-  paused_ms            INTEGER NOT NULL DEFAULT 0  -- time spent paused before, not counted as run time
+  paused_ms            INTEGER NOT NULL DEFAULT 0, -- time spent paused before, not counted as run time
+  auto_mode            INTEGER NOT NULL DEFAULT 0  -- v13: requests nobody answers are answered automatically (docs/DESIGN.md §36)
 );
 
 -- v7: an ended run reopened with /security-review continue (docs/DESIGN.md §32)
@@ -289,25 +318,7 @@ CREATE TABLE IF NOT EXISTS planner_rounds (
 
 ${NOTES_SQL}
 
--- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for.
--- body is what was shown; digest is its hash; via says where the answer came from.
-CREATE TABLE IF NOT EXISTS user_requests (
-  id          INTEGER PRIMARY KEY,
-  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('questions','policy','decision')),
-  asked_by    TEXT NOT NULL,              -- front | planner
-  title       TEXT NOT NULL,
-  body        TEXT NOT NULL,
-  payload     TEXT NOT NULL DEFAULT '{}',
-  digest      TEXT NOT NULL,
-  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
-  answer      TEXT,
-  via         TEXT,                       -- cli | form
-  created_at  TEXT NOT NULL,
-  answered_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
-
+${REQUESTS_SQL}
 -- A terminal wrapper attached to this directory (heartbeat), and what the user typed into it.
 CREATE TABLE IF NOT EXISTS ui_clients (
   id           TEXT PRIMARY KEY,

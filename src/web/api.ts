@@ -33,6 +33,8 @@ function runSummary(db: Db, r: RunRow) {
 		ended_at: r.ended_at,
 		paused_at: r.paused_at ?? null,
 		paused_ms: r.paused_ms ?? 0,
+		// Auto mode (docs/DESIGN.md §36): requests nobody answers in time are answered automatically.
+		auto: !!r.auto_mode,
 		// Pauses that ended and the time before a continuation (docs/DESIGN.md §32): the timeline leaves them out.
 		gaps: uncountedSpans(db, r.id),
 		// The times the run was reopened with /security-review continue, with the user's instruction.
@@ -410,7 +412,7 @@ function componentMap(db: Db, runId: number, intents: Array<{ iid: number; state
 }
 
 /** What a request of the planner that waits for the user is shown as: the tool that asks for that kind of answer. */
-const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", questions: "ask_user_question" };
+const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", questions: "ask_user_question", login: "request_user_login" };
 
 /**
  * What waits for the user's answer right now: open calls of the front session or a worker, and requests

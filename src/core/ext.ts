@@ -227,7 +227,7 @@ export function openLeads(db: Db, runId: number): Array<{ intent: NodeRow; index
 
 // ── user requests ───────────────────────────────────────────────
 
-export type RequestKind = "questions" | "policy" | "decision";
+export type RequestKind = "questions" | "policy" | "decision" | "login";
 
 export interface UserRequest {
 	id: number;
@@ -343,4 +343,19 @@ export function unappliedRequests(db: Db, runId: number): UserRequest[] {
 
 export function markApplied(db: Db, id: number): void {
 	db.prepare("UPDATE user_requests SET payload = json_set(payload, '$.applied', 1) WHERE id = ?").run(id);
+}
+
+/**
+ * Auto mode (docs/DESIGN.md §36): how often its reviewer answered a question about these goals without
+ * abandoning them, and whether a fact was recorded in the run since the last such answer.
+ */
+export function autoKeptGoals(db: Db, runId: number, goalIds: number[]): { times: number; newFacts: boolean } | undefined {
+	if (!goalIds.length) return undefined;
+	const kept = (db.prepare("SELECT * FROM user_requests WHERE run_id = ? AND kind = 'decision' AND state = 'answered' AND via = 'auto' ORDER BY id").all(runId) as Row[])
+		.map((r) => toRequest(r)!)
+		.filter((r) => ((r.payload.goal_ids ?? []) as number[]).some((g) => goalIds.includes(g)) && !/^abandon/i.test(String(r.answer?.choice ?? "")));
+	const last = kept.at(-1)?.answered_at;
+	if (!last) return { times: 0, newFacts: true };
+	const facts = (db.prepare("SELECT COUNT(*) c FROM nodes WHERE run_id = ? AND kind = 'fact' AND created_at > ?").get(runId, last) as { c: number }).c;
+	return { times: kept.length, newFacts: facts > 0 };
 }

@@ -31,13 +31,15 @@ import { MODEL_RETRIES, retryDecision } from "../engine/retry.ts";
 import { currentWebServer, startWeb, stopWeb } from "../web/host.ts";
 import { accessLinks, LINK_NOTE, linksText } from "../web/instance.ts";
 import type { WebServer } from "../web/server.ts";
-import { renderOverviewText } from "../core/overview.ts";
+import { loginsDir, renderOverviewText } from "../core/overview.ts";
 import { type RpcState, SecurityRpc } from "../rpc.ts";
 import { browserAvailability } from "../browser/install.ts";
-import { browserRequest } from "../sidecar/client.ts";
+import { browserRequest, loginRequest } from "../sidecar/client.ts";
+import { type LoginCheck, type LoginResult, userLogin } from "../browser/login.ts";
+import { checkAnswer, checkQuestion, loginConsent, type LoginParams, recordLogin, waitAnswer, waitQuestion } from "../engine/login.ts";
 import { webToolRefusal } from "../policy/web-guard.ts";
 import { type BrowserState, frontPrompt, type GhidraState, plannerPrompt, workerPrompt } from "../prompts.ts";
-import { resolveUpstream } from "../sandbox/runtime.ts";
+import { attributionPatched, resolveUpstream } from "../sandbox/runtime.ts";
 import { launcherPath, removeBinding, socketPath, writeBinding, writeLauncher } from "../sidecar/launcher.ts";
 import { accessOf, callTool, type CallContext, frontPhase, SECURITY_TOOLS, TOOL_PREFIX, toolsFor } from "../tools/registry.ts";
 
@@ -50,7 +52,7 @@ const COMMAND = "security-review";
 const AGENT_COLOR = "#e5484d";
 const NAMESPACE = "security";
 const HOST_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "sidecar", "host.ts");
-const USAGE = "Usage: /security-review <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | status | report | web [stop]. In the terminal UI the control panel opens with its key (ctrl+] unless panelShortcut says otherwise) or from the command palette (ctrl+p): Security review: control panel.";
+const USAGE = "Usage: /security-review [--auto] <request> | pause | resume [message] | continue <message> | stop [keep | delete] | delete <run> | auto [on | off] | status | report | web [stop]. In the terminal UI the control panel opens with its key (ctrl+] unless panelShortcut says otherwise) or from the command palette (ctrl+p): Security review: control panel.";
 const CONSOLIDATED_REPORT_FILE = "security-review.md";
 
 /** Built-in tools each role keeps; every other tool is taken from the session's requests. */
@@ -284,6 +286,14 @@ export default Plugin.define({
 			},
 			stopSidecar: stopHost,
 			releaseFront: release,
+			userLogin: (req) => runLogin(req),
+			// Auto mode's reviewer (docs/DESIGN.md §36): autoModeModel, else the front session's model.
+			complete: async (system, user, runId) => {
+				const front = frontSession(database(), runId);
+				const base = parseModel(config.autoModeModel) ?? (front ? await host.frontModel(front) : undefined);
+				if (!base) throw new Error("no model is known for auto mode's reviewer (set autoModeModel in opencode-security.json)");
+				return oneShot(system, user, config.autoModeThinking ? { ...base, variant: config.autoModeThinking } : base, "security review · auto mode");
+			},
 			log,
 		};
 		const engine = new Engine({ cwd, db: database, host, config: () => config });
@@ -311,7 +321,7 @@ export default Plugin.define({
 			const descriptions = (req.payload.descriptions ?? []) as string[];
 			return [
 				{
-					header: req.kind === "policy" ? `Policy v${req.payload.version}` : "Decision",
+					header: req.kind === "policy" ? `Policy v${req.payload.version}` : req.kind === "login" ? "Login" : "Decision",
 					question: req.kind === "policy" ? `${req.title}\n\n${req.body}` : String(req.payload.question ?? req.body),
 					options: labels.map((label, i) => ({
 						label,
@@ -323,7 +333,7 @@ export default Plugin.define({
 		const formAnswer = (req: UserRequest, answers: string[][]): Record<string, unknown> => {
 			if (req.kind === "questions") return { answers };
 			const first = (answers[0] ?? []).join(", ").trim();
-			if (req.kind === "decision") return { choice: first };
+			if (req.kind === "decision" || req.kind === "login") return { choice: first };
 			if (first === "Approve") return { approved: true };
 			return { approved: false, ...(first && first !== "Reject" ? { feedback: first } : {}) };
 		};
@@ -344,7 +354,16 @@ export default Plugin.define({
 			const question = (await ctx.tool.list()).find((t: any) => t.name === "question" || t.id === "question");
 			try {
 				if (!question?.execute) throw new Error("opencode's question tool is not available");
-				const result = await question.execute({ questions: formQuestions(req) }, call);
+				// Auto mode (docs/DESIGN.md §36) may answer while the form is open: the first answer is taken.
+				let settled = false;
+				const elsewhere = (async () => {
+					while (!settled && getRequest(d, req.id)?.state === "pending") await sleep(300);
+					return undefined;
+				})();
+				const form = Promise.resolve(question.execute({ questions: formQuestions(req) }, call));
+				form.catch(() => {}); // answered elsewhere first: the form's own end does not matter
+				const result = await Promise.race([form, elsewhere]).finally(() => (settled = true));
+				if (getRequest(d, req.id)?.state !== "pending") return getRequest(d, req.id)!;
 				const answers = (result?.output?.answers ?? result?.metadata?.answers ?? []) as string[][];
 				answerRequest(d, req.id, formAnswer(req, answers), "form");
 			} catch (error) {
@@ -352,6 +371,67 @@ export default Plugin.define({
 				if (req.asked_by !== "planner") cancelRequest(d, req.id, error instanceof Error ? error.message : String(error));
 			}
 			return getRequest(d, req.id)!;
+		};
+
+		// ── the user's login window (docs/DESIGN.md §26.7) ───────────
+		/**
+		 * One question while the window is open. With a tool call of the front session and no terminal
+		 * attached it is opencode's form; otherwise it waits in the record for the terminal, or for the
+		 * front session, which is asked to present it. Unanswered after the window's own time, it is cancelled.
+		 */
+		const askLoginStep = async (req: UserRequest, ask: ((r: UserRequest) => Promise<UserRequest>) | undefined): Promise<UserRequest> => {
+			const d = database();
+			if (ask && !clientAttached(d)) return ask(req);
+			if (!clientAttached(d)) await engine.announceRequest(req);
+			const until = Date.now() + config.browserLoginTimeoutMinutes * 60_000;
+			while (getRequest(d, req.id)?.state === "pending" && Date.now() < until) await sleep(300);
+			cancelRequest(d, req.id, "nobody answered while the login window was open");
+			return getRequest(d, req.id)!;
+		};
+		/** Logins are one at a time: a second waits until the first window is closed. */
+		let loginChain: Promise<unknown> = Promise.resolve();
+		const runLogin = (req: UserRequest, ask?: (r: UserRequest) => Promise<UserRequest>): Promise<Record<string, unknown>> => {
+			const next = loginChain.then(() => openLogin(req, ask));
+			loginChain = next.catch(() => undefined);
+			return next;
+		};
+		const openLogin = async (req: UserRequest, ask?: (r: UserRequest) => Promise<UserRequest>): Promise<Record<string, unknown>> => {
+			const d = database();
+			const run = getRun(d, req.run_id);
+			if (!run || !isLive(run)) throw new ReviewError("the run is no longer live");
+			if (!browserAllowed(getPolicy(d, run.id)?.policy)) throw new ReviewError("the policy in force no longer allows the browser");
+			const params = req.payload.params as LoginParams;
+			const stateFile = String(req.payload.state_file ?? `${params.name}.json`);
+			const { observe } = loginConsent(req.answer?.choice);
+			const disabled = getEnforcement(d, run.id)?.sandbox === "disabled";
+			const step = (q: { title: string; body: string; options: string[]; descriptions: string[] }) =>
+				askLoginStep(createRequest(d, { runId: run.id, kind: "decision", askedBy: "system", title: q.title, body: q.body, payload: { question: q.body, options: q.options, descriptions: q.descriptions, applied: 1, login_request: req.id } }), ask);
+			const handlers = {
+				waitForUser: async () => waitAnswer(await step(waitQuestion(params, stateFile, config.browserLoginTimeoutMinutes))),
+				onCheckFailed: async (check: LoginCheck) => checkAnswer(await step(checkQuestion(params, stateFile, check))),
+			};
+			const opts = {
+				name: params.name,
+				url: params.url,
+				...(params.check_url ? { checkUrl: params.check_url } : {}),
+				dir: loginsDir(runDirOf(cwd, run.id)),
+				observe,
+				channel: config.browserLoginChannel,
+				timeoutMs: config.browserLoginTimeoutMinutes * 60_000,
+			};
+			log(`login "${params.name}" of run #${run.id}: opening the window (${disabled ? "no sandbox" : "through the run's sandbox host"})`);
+			let result: LoginResult;
+			if (disabled) result = await userLogin({ ...opts, inspect: false, node, ...handlers });
+			else {
+				const front = frontSession(d, run.id);
+				if (!front) throw new ReviewError("the run has no front session, whose sandbox host opens the window");
+				result = await loginRequest(socketPath(cwd, front), opts, handlers);
+			}
+			return recordLogin(d, run.id, params, result, { cwd, observe, canObserve: !disabled && attributionPatched(), disabled });
+		};
+		const loginContext = {
+			env: (run: RunRow) => ({ cwd, runDir: runDirOf(cwd, run.id), channel: config.browserLoginChannel, timeoutMinutes: config.browserLoginTimeoutMinutes }),
+			run: runLogin,
 		};
 
 		// ── agents ────────────────────────────────────────────────────
@@ -415,7 +495,7 @@ export default Plugin.define({
 							base = { db: d, role: binding.role === "worker" ? "worker" : "planner", cwd, dataDir: dataDir(cwd), ...(binding.intent_id ? { intentId: binding.intent_id } : {}), ...(intent ? { artifactDir: intent } : {}) };
 							toolContexts.set(call.sessionID, base);
 						}
-						const context = Object.assign(base, { db: d, binding: getBinding(d, call.sessionID)!, engine, ask: (req: UserRequest) => ask(req, call), browser: (args: unknown) => browserRequest(socketPath(cwd, call.sessionID), args, call.signal), refreshGhidra: () => refreshGhidra(config.ghidraServer, { force: true }), ...(binding.role === "worker" ? { ghidra: ghidraTools(d, binding, call.sessionID, base.artifactDir, call.signal) } : {}) }) as CallContext;
+						const context = Object.assign(base, { db: d, binding: getBinding(d, call.sessionID)!, engine, ask: (req: UserRequest) => ask(req, call), login: loginContext, browser: (args: unknown) => browserRequest(socketPath(cwd, call.sessionID), args, call.signal), refreshGhidra: () => refreshGhidra(config.ghidraServer, { force: true }), ...(binding.role === "worker" ? { ghidra: ghidraTools(d, binding, call.sessionID, base.artifactDir, call.signal) } : {}) }) as CallContext;
 						const text = await callTool(tool, context, input);
 						if (tool.name === "define_run") engine.onDefined();
 						if (tool.name === "prove_goal" || tool.name === "abandon_goal") await engine.checkCompletion();
@@ -529,6 +609,13 @@ export default Plugin.define({
 				const problem = modelProblem(kind, model, catalog, { model: !!(kind === "planner" ? config.plannerModel : config.workerModel), thinking: !!(kind === "planner" ? config.plannerThinking : config.workerThinking) });
 				if (problem && !problems.includes(problem)) problems.push(problem);
 			}
+			// Auto mode's reviewer (docs/DESIGN.md §36), when the settings name its model or thinking level.
+			if (config.autoModeModel || config.autoModeThinking) {
+				const base = parseModel(config.autoModeModel) ?? front;
+				const model = base && config.autoModeThinking ? { ...base, variant: config.autoModeThinking } : base;
+				const problem = model ? modelProblem("autoMode", model, catalog, { model: !!config.autoModeModel, thinking: !!config.autoModeThinking }) : undefined;
+				if (problem) problems.push(problem);
+			}
 			return problems;
 		};
 
@@ -554,6 +641,9 @@ export default Plugin.define({
 			try {
 				const d = database();
 				if (text === "status") return say(status());
+				if (text === "auto") return say(engine.autoStatus());
+				if (text === "auto on" || text === "auto off") return say(engine.setAuto(text === "auto on"));
+				if (text.startsWith("auto ")) throw new ReviewError('use "/security-review auto on", "/security-review auto off", or "/security-review auto" to see which it is');
 				if (text === "pause") {
 					const done = await engine.pause("user", "by the user");
 					return say(done ? `Run #${done.runId} paused.${done.running ? ` ${done.running} worker(s) stopped; their sessions are kept.` : ""} "/security-review resume [message]" continues it.` : "There is no running security review to pause.");
@@ -600,8 +690,14 @@ export default Plugin.define({
 					return frontMessage ? `${frontMessage}${settingsNote}` : say("The run continues.");
 				}
 				// A new run. Without the sandbox the user has to say so: in the settings, or with --no-sandbox.
-				const noSandbox = /^--no-sandbox(\s|$)/.test(text);
-				const request = noSandbox ? text.replace(/^--no-sandbox\s*/, "") : text;
+				let request = text;
+				let noSandbox = false;
+				let autoFlag = false;
+				for (let m = /^(--no-sandbox|--auto)(\s+|$)/.exec(request); m; m = /^(--no-sandbox|--auto)(\s+|$)/.exec(request)) {
+					if (m[1] === "--auto") autoFlag = true;
+					else noSandbox = true;
+					request = request.slice(m[0].length);
+				}
 				if (!request) return say(USAGE);
 				const live = getLiveRun(d);
 				if (live) throw new ReviewError(isPaused(live) ? `run #${live.id} is paused. "/security-review resume" continues it, "/security-review stop" ends it.` : `run #${live.id} is still ${live.status}. Use "/security-review stop" first.`);
@@ -620,7 +716,7 @@ export default Plugin.define({
 				await ctx.session.switchAgent({ sessionID: sessionId, agent: FRONT_AGENT }).catch(() => {});
 				const up = resolveUpstream(process.env, config.upstreamProxy);
 				const web = await webStartLines();
-				const { kickoff } = await engine.startRun({ request, frontSessionId: sessionId, sandbox, web, ...(up.description ? { upstream: up.description } : {}) });
+				const { kickoff } = await engine.startRun({ request, frontSessionId: sessionId, sandbox, web, ...(up.description ? { upstream: up.description } : {}), ...(autoFlag ? { auto: true } : {}) });
 				return `${kickoff}${settingsNote}`;
 			} catch (error) {
 				if (error instanceof ReviewError) return say(error.message);
@@ -631,8 +727,8 @@ export default Plugin.define({
 		// One model call without tools, in a session of its own (the report's texts). opencode's stateless
 		// generation is not used: it does not go through the session hooks provider plugins rely on.
 		const oneShots = new Map<string, { system: string; resolve: () => void; reject: (error: Error) => void }>();
-		const oneShot = async (system: string, user: string, model: ModelRef): Promise<string> => {
-			const session = await ctx.session.create({ agent: REPORT_AGENT, title: "security review · report", model });
+		const oneShot = async (system: string, user: string, model: ModelRef, title = "security review · report"): Promise<string> => {
+			const session = await ctx.session.create({ agent: REPORT_AGENT, title, model });
 			await ctx.session.update({ sessionID: session.id, archived: true }).catch(() => {});
 			const done = new Promise<void>((resolve, reject) => oneShots.set(session.id, { system, resolve, reject }));
 			const timer = setTimeout(() => oneShots.get(session.id)?.reject(new Error("the model did not answer within 5 min")), 300_000);
@@ -669,7 +765,7 @@ export default Plugin.define({
 		await ctx.command.transform((commands: any) => {
 			commands.add({
 				name: COMMAND,
-				description: "authorized security review: <request> starts one [pause | resume | continue <message> | stop | delete <run> | status | report | web]; the control panel has its own key (ctrl+])",
+				description: "authorized security review: <request> starts one [pause | resume | continue <message> | stop | delete <run> | auto on|off | status | report | web]; the control panel has its own key (ctrl+])",
 				execute: async (invocation: any) => {
 					const text = String(invocation.prompt?.text ?? "").trim();
 					const message = await command(invocation.sessionID, text);
@@ -701,7 +797,7 @@ export default Plugin.define({
 			const pv = getPolicy(d, run.id);
 			const pending = requestsToShow(d, live ? run.id : undefined);
 			return {
-				run: { id: run.id, status: run.status, live, paused: isPaused(run) },
+				run: { id: run.id, status: run.status, live, paused: isPaused(run), auto: !!run.auto_mode },
 				status: live ? compactStatus(d, run, pending.length, webOf()?.port) : webOf() ? `web :${webOf()!.port}` : "",
 				requests: pending.map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, payload: r.payload })),
 				policy: pv ? { version: pv.version, rules: pv.policy.rules.map((r) => ({ id: r.id, text: ruleLine({ ...r, disabled: false }), disabled: !!r.disabled })), advisories: pv.policy.advisories.map((a) => ({ text: a, off: pv.policy.advisories_off.includes(a) })) } : null,
@@ -747,6 +843,14 @@ export default Plugin.define({
 		const runOf = (d: Db, runId: number): RunRow | undefined => getRun(d, runId);
 		await ctx.session.hook("prompt", async (event: any) => {
 			const text = String(event.prompt?.text ?? "");
+			// The user wrote to the front session of the live run: auto mode knows they are there (docs/DESIGN.md §36).
+			try {
+				const d = maybeDb();
+				const live = d ? getLiveRun(d) : undefined;
+				if (d && live && frontSession(d, live.id) === event.sessionID) engine.heardUser(text);
+			} catch {
+				// informational
+			}
 			// `opencode run "/security-review ..."` sends the command as a plain message.
 			if (event.metadata?.opencodeSecurity !== "command" && new RegExp(`^/${COMMAND}(\\s|$)`).test(text)) event.prompt.text = await command(event.sessionID, text.slice(COMMAND.length + 1));
 			release(event.sessionID);
@@ -775,7 +879,10 @@ export default Plugin.define({
 			if (binding.role === "worker" && config.workerWebTools !== false) for (const w of WEB_TOOLS) builtin.add(w);
 			const browser = browserState();
 			const browserOn = browser.available && browserAllowed(getPolicy(d, binding.run_id)?.policy);
-			if (!browserOn) own.delete(`${TOOL_PREFIX}browser`);
+			if (!browserOn) {
+				own.delete(`${TOOL_PREFIX}browser`);
+				own.delete(`${TOOL_PREFIX}request_user_login`);
+			}
 			// With Ghidra allowed, the worker's tool list waits for the probe, so a server started since the last one is seen.
 			if (ghidraAllowed(getPolicy(d, binding.run_id)?.policy)) await probeGhidra();
 			const ghidra = ghidraState();

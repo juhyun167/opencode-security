@@ -37,7 +37,7 @@ npm install
 
 - 샌드박스 런타임(sandbox-runtime)을 패치합니다.
 - 웹 UI 페이지를 `dist/web`에 빌드합니다.
-- worker의 브라우저 도구가 사용하는 헤드리스 Chromium을 내려받습니다(`OPENCODE_SECURITY_SKIP_BROWSER=1`로 건너뜁니다).
+- worker의 브라우저 도구가 사용하는 헤드리스 Chromium과, 사용자가 직접 로그인할 때 여는 창이 있는 Chromium을 내려받습니다(`OPENCODE_SECURITY_SKIP_BROWSER=1`로 건너뜁니다).
 - Linux에서는 root 권한이 필요한 단계를 나열하고, 확인을 받은 뒤 sudo로 실행합니다: apt-get으로 설치하는 샌드박스 도구(`bubblewrap`, `socat`, `ripgrep`), Ubuntu 24.04 이상에서 `scripts/setup-ubuntu-bwrap.sh`가 설치하는 전용 bubblewrap, 브라우저의 시스템 라이브러리입니다. 비밀번호는 sudo가 직접 묻습니다.
 
 터미널이 없거나(CI, 백그라운드 설치) `OPENCODE_SECURITY_SKIP_SUDO=1`이면 root 단계를 실행하지 않고 출력만 합니다. `OPENCODE_SECURITY_AUTO_SUDO=1`이면 확인 없이 실행합니다. 준비 과정을 다시 실행하려면 `npm run setup`을 실행하고, 단계를 직접 실행하려면 다음 명령을 사용합니다.
@@ -45,7 +45,7 @@ npm install
 ```bash
 sudo apt-get install bubblewrap socat ripgrep
 sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
-npm run setup-browser                    # Linux에서 시스템 라이브러리까지 설치하려면 -- --with-deps
+npm run setup-browser                    # 두 Chromium을 내려받습니다. Linux에서 시스템 라이브러리까지 설치하려면 -- --with-deps
 ```
 
 점검할 디렉토리에만 플러그인을 연결하려면 다음과 같이 합니다.
@@ -87,12 +87,13 @@ ocsec review "http://localhost:8080 에서 실행 중인 API를 점검해 주세
 
 1. **범위 확인:** front agent가 보여 주는 범위와 목표 초안을 번호로 승인하거나, 수정할 내용을 입력합니다.
 2. **점검 규칙 승인:** 제안된 네트워크 접근 규칙이 표시됩니다. `y`로 승인하기 전에는 어떤 네트워크 연결도 허용되지 않습니다.
-3. **점검 진행:** 상태 줄에 진행 상황이 나타납니다. 메시지를 입력하면 front agent가 받아서 planner에게 지시(hint)로 전달합니다. `/pause`, `/resume [메시지]`, `/stop`, `/status`를 입력할 수 있습니다.
+3. **점검 진행:** 상태 줄에 진행 상황이 나타납니다. 메시지를 입력하면 front agent가 받아서 planner에게 지시(hint)로 전달합니다. `/pause`, `/resume [메시지]`, `/stop`, `/auto on|off`, `/status`를 입력할 수 있습니다.
 4. **보고서:** 모든 목표가 끝나면 `.opencode-security/runs/<run 번호>/report.md`가 작성됩니다.
 
 | 명령 | 하는 일 |
 |---|---|
-| `ocsec review [--no-sandbox] [--standalone] [-m 공급자/모델] <요청>` | 새 점검(run)을 시작합니다. |
+| `ocsec review [--no-sandbox] [--auto] [--standalone] [-m 공급자/모델] <요청>` | 새 점검(run)을 시작합니다. `--auto`를 붙이면 auto mode로 시작합니다. |
+| `ocsec auto on\|off` | 진행 중인 run의 auto mode를 켜거나 끕니다. |
 | `ocsec resume [메시지]` | 일시 정지했거나 opencode가 종료되어 멈춘 run을 이어서 진행합니다. 메시지는 planner가 이후의 라운드에서도 따르는 지시(hint)로 저장됩니다. |
 | `ocsec continue <메시지>` | 끝난 run을 다시 열고 추가 지시를 전달합니다. |
 | `ocsec pause`, `ocsec stop` | 진행 중인 run에 일시 정지나 중지를 요청합니다. 중지할 때에는 run을 보관할지 삭제할지 묻습니다. |
@@ -125,9 +126,9 @@ run을 시작하거나 재개하면 점검 기록을 보여 주는 읽기 전용
 
 TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 
-- `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `status`, `report`, `web [stop]`입니다.
+- `/security-review <요청>`으로 시작합니다. 하위 명령은 `pause`, `resume [메시지]`, `continue <메시지>`, `stop [keep | delete]`, `delete <번호>`, `auto [on | off]`, `status`, `report`, `web [stop]`입니다. `/security-review --auto <요청>`으로 시작하면 처음부터 auto mode로 진행합니다.
 - 제어판은 `ctrl+]`로 엽니다. 명령 팔레트(`ctrl+p`)의 "Security review: control panel" 항목으로도 열 수 있습니다. 키는 설정의 `panelShortcut`으로 바꿀 수 있고, 프롬프트 아래 상태 줄에 함께 표시됩니다.
-- 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 주소, 일시 정지·재개·중지를 다룹니다.
+- 제어판에서는 대기 중인 요청, run 상태, 규칙과 권고 사항의 켜고 끄기, run 목록과 삭제, 웹 UI 주소, auto mode 켜고 끄기, 일시 정지·재개·중지를 다룹니다.
 - 범위 확인과 규칙 승인은 대화상자로 표시되며, 표시된 키(`1`, `2`, `y`, `n` 등)로 답합니다. `esc`로 닫은 요청은 제어판에서 다시 열 수 있습니다.
 - 프롬프트 아래에 run의 상태가 한 줄로 표시됩니다.
 
@@ -136,9 +137,34 @@ TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 - **허용한 연결만 통과합니다.** front agent와 worker의 모든 셸 명령은 샌드박스 안에서 실행되고, 허용 규칙에 해당하지 않는 연결은 차단됩니다. 허용 규칙과 차단 규칙에 모두 해당하면 차단됩니다.
 - **강제하지 않는 제한은 권고 사항입니다.** 요청 속도 같은 요구 사항은 에이전트에게 지시로만 전달됩니다.
 - **샌드박스 없이 진행하려면 명시해야 합니다.** 샌드박스를 쓸 수 없으면 run이 시작되지 않습니다. `--no-sandbox`를 붙이거나 설정에서 `"sandbox": false`로 두면 규칙이 지시로만 전달됩니다.
-- **브라우저는 규칙으로 허용해야 합니다.** `browser.use` 규칙을 승인한 run에서만 worker가 헤드리스 브라우저를 사용하며, 브라우저의 통신도 다른 규칙을 따릅니다. 사람이 직접 해야 하는 로그인(MFA, SSO)은 지원하지 않습니다.
+- **브라우저는 규칙으로 허용해야 합니다.** `browser.use` 규칙을 승인한 run에서만 worker가 헤드리스 브라우저를 사용하며, 브라우저의 통신도 다른 규칙을 따릅니다. 사람이 직접 해야 하는 로그인은 아래의 "사용자 로그인"을 참고합니다.
 - **Ghidra는 규칙으로 허용해야 합니다.** `ghidra.use` 규칙을 승인한 run에서만 worker가 바이너리를 Ghidra로 정적 분석합니다. 이 기능은 이 컴퓨터에서 실행 중인 GhidraMCP 서버를 사용하며, 서버는 직접 실행해 두어야 합니다(예: `systemctl --user start ghidra-mcp-headless`). 서버는 샌드박스 밖에서 실행됩니다. worker는 프로그램을 읽고 이름, 주석, 타입을 붙일 수 있지만, 스크립트 실행과 삭제, 서버 프로젝트에 있는 다른 프로그램에 대한 접근은 거부됩니다.
 - **웹 도구는 샌드박스 밖에서 실행됩니다.** `webfetch`는 점검 대상, 규칙에 이름이 있는 호스트, 사설 주소에 대한 요청을 거부합니다.
+
+### 사용자 로그인
+
+MFA, CAPTCHA, 봇 차단, SSO처럼 사람이 직접 해야 하는 로그인은 사용자가 브라우저 창에서 진행합니다. planner나 front agent가 `security_request_user_login`으로 로그인을 요청하면, opencode-security가 opencode를 실행한 컴퓨터에 창을 엽니다.
+
+1. **창 열기 확인:** 계정, 목적, 로그인 페이지를 보여 주고 창을 열지 묻습니다. 정책에 없는 호스트(ID 공급자, CDN 등)를 이 창에서만 허용하고 기록할지도 함께 고릅니다. deny 규칙이 지정한 호스트는 계속 차단됩니다.
+2. **로그인:** 창은 사용자만 조작할 수 있고 모델은 조작할 수 없습니다. 로그인을 마치면 `Done`을, 그만두려면 `Cancel`을 고릅니다. 429 같은 문제로 로그인하지 못했다면 무슨 일이 있었는지 직접 입력합니다. 입력한 내용은 planner에게 전달되며, 창은 저장하지 않고 닫힙니다.
+3. **로그인 확인:** 요청에 로그인한 사용자만 열 수 있는 페이지(`check_url`)가 있으면, `Done`을 고른 뒤 창이 그 페이지를 열어 봅니다. 열리지 않으면 창으로 돌아갈지, 그대로 저장할지, 취소할지 고릅니다.
+4. **저장:** 쿠키와 storage는 `.opencode-security/runs/<run 번호>/logins/<이름>.json`에 저장되고(권한 600), worker는 `security_get_assignment`의 `user_logins`에서 이 파일을 찾아 불러옵니다. 창에서 접속한 정책 밖의 호스트는 목록으로 planner에게 전달되며, worker가 그 호스트에 접속하려면 규칙 승인을 한 번 더 받아야 합니다.
+
+- **창이 실행되는 위치:** Linux에서는 내려받은 Chromium이 run의 샌드박스 안에서 실행되며, 샌드박스 안에서 디스플레이(X11 또는 Wayland)에 접속할 수 있어야 합니다. macOS와, `browserLoginChannel`을 `"chrome"`으로 지정한 경우에는 창이 샌드박스 밖에서 실행되고, 통신은 샌드박스 프록시를 거쳐 규칙을 따릅니다. 샌드박스 없이 진행하는 run의 Linux에서는 내려받은 Chromium으로 창을 열 수 없으므로 Google Chrome을 지정해야 합니다.
+- **디스플레이:** SSH로 접속한 서버처럼 디스플레이가 없는 컴퓨터에서는 창을 열 수 없습니다.
+- **질문이 표시되는 곳:** 질문은 `ocsec` 래퍼, TUI의 대화상자, opencode의 질문 양식 중 하나에 표시됩니다. 창이 열려 있는 동안에는 한 번에 하나의 로그인만 진행합니다.
+
+### Auto mode
+
+auto mode는 사용자가 자리를 비운 동안에도 run이 계속 진행되도록 합니다. 설정에서 `"autoMode": true`로 두거나, `/security-review auto on`(래퍼에서는 `/auto on`, `ocsec auto on`)을 입력하면 켜집니다. run을 시작할 때 `--auto`를 붙여도 됩니다. 점검 범위와 첫 규칙은 사용자가 직접 확인해야 하며, 그 뒤부터 다음과 같이 동작합니다.
+
+- **대신 답하기:** planner의 질문, 규칙 변경 요청, 재개한 run의 범위 확인이 30초(`autoModeWaitSeconds`) 동안 답을 받지 못하면, 판정 모델(reviewer)이 사용자가 쓴 내용(요청, 확인한 범위, 이후의 지시)을 기준으로 대신 답합니다. 규칙 변경은 사용자가 명시한 경계를 넘지 않으면 승인하고, 목표 포기는 기록이 기술적으로 도달할 수 없음을 보여 줄 때만 받아들입니다. 같은 목표를 두 번 유지했는데 그 뒤로 새로 기록된 사실이 없으면, 세 번째 질문은 사용자에게 남깁니다.
+- **로그인:** 30초 동안 답이 없는 로그인 요청은 지금은 할 수 없는 것으로 처리합니다. 사용자가 무언가에 답하거나 메시지를 입력하기 전까지는 로그인을 다시 묻지 않습니다.
+- **자동 재개:** 모델 API 오류로 일시 정지된 run을 1, 2, 5, 10, 15, 15분 뒤에 다시 시작합니다(최대 6회). 키가 거부되었거나 잔액이 없는 경우에는 다시 시도하지 않습니다.
+- **정체 처리:** 진행 중인 작업 없이 목표가 남아 있으면, 사용자를 기다리는 대신 planner를 두 번까지 다시 시작합니다.
+- **기록:** 자동으로 내린 결정은 이유와 함께 기록되며 run의 보고서에 따로 나열됩니다. 상태 줄과 웹 UI에는 `auto`가 표시됩니다. 판정 모델을 제한하는 고정된 금지 목록은 없으므로, 중요한 경계는 요청에 직접 적어야 합니다(예: "staging.example.com만 점검합니다. production은 건드리면 안 됩니다"). 비용 한도도 없습니다.
+
+opencode-security 자신의 질문(중지, 삭제, 로그인 창이 열린 동안의 질문)에는 auto mode가 답하지 않습니다.
 
 ## 5. 결과와 저장 파일
 
@@ -172,6 +198,12 @@ TUI에서는 명령 `/security-review`와 제어판을 사용합니다.
 | `pauseOnProviderError` | `true` | planner나 worker의 모델 API 요청이 실패하면 3회까지 재시도한 뒤 run을 일시 정지합니다. `false`이면 실패한 worker의 처리를 planner에게 맡기고, 실패한 planner 라운드는 잠시 뒤에 다시 시도합니다. |
 | `ghidraServer` | 자동 탐색 | GhidraMCP 서버의 소켓 경로 또는 `http://` URL입니다. 생략하면 `$XDG_RUNTIME_DIR/ghidra-mcp/`의 소켓을 사용합니다. |
 | `ghidraCallTimeoutSeconds` | `300` | worker의 Ghidra 호출 하나의 제한 시간(초)입니다. |
+| `browserLoginChannel` | `"chromium"` | 사용자 로그인 창의 브라우저입니다. `"chromium"`은 내려받은 Chromium이고, `"chrome"`은 설치된 Google Chrome입니다. |
+| `browserLoginTimeoutMinutes` | `15` | 사용자 로그인 창이 저절로 닫히기까지의 시간(분)입니다. |
+| `autoMode` | `false` | `true`이면 새 run을 auto mode로 시작합니다. |
+| `autoModeWaitSeconds` | `30` | auto mode에서 요청이 사용자의 답을 기다리는 시간(5~3600초)입니다. |
+| `autoModeModel` | front 세션의 모델 | auto mode의 판정 모델입니다. `"공급자/모델"` 또는 `"공급자/모델#variant"` 형식입니다. |
+| `autoModeThinking` | 모델의 값을 유지 | 판정 모델의 thinking 수준(variant 이름)입니다. |
 | `panelShortcut` | `"ctrl+]"` | TUI에서 제어판을 여는 키입니다. opencode의 키 표기를 따르며(예: `"ctrl+g"`, `"<leader>z"`), `"none"`이면 키 없이 명령 팔레트로만 엽니다. 터미널이나 tmux가 `ctrl+]`를 가로채면 다른 키를 지정합니다. |
 
 모델과 thinking 수준은 run을 시작하거나 재개할 때 opencode의 모델 목록과 대조합니다. 모델이 없거나 그 모델에 없는 thinking 수준을 지정했으면 run을 시작하지 않고, 사용할 수 있는 값을 알려 줍니다. 그 밖의 항목에 잘못된 값이 있으면 기본값으로 진행하면서 어떤 항목이 무시되었는지 알려 줍니다.
@@ -187,6 +219,7 @@ thinking 수준을 생략한 경우에는 다음 값이 적용됩니다.
 npm run typecheck
 npx tsc --noEmit -p web                    # 웹 UI의 타입 검사
 npm test                                   # 샌드박스 테스트는 bubblewrap, socat, curl이 필요합니다
+OCSEC_TEST_HEADED=1 node --test test/browser-login.test.ts   # 로그인 창을 실제로 엽니다(디스플레이 필요)
 sh e2e/setup.sh /tmp/ocsec-e2e/t1          # 점검 대상(노트 API)과 작업 디렉토리 준비
 node e2e/pause-resume.mjs /tmp/ocsec-e2e/t1      # 실제 모델을 호출하는 종단 간 확인
 node e2e/interrupt-resume.mjs /tmp/ocsec-e2e/t1

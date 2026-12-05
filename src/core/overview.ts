@@ -39,19 +39,50 @@ function blockLine(db: Db, b: PolicyBlock): string {
 	return `${who}: ${b.action} ${b.target} (${b.rule_id ?? "default deny"})${b.count > 1 ? ` x${b.count}` : ""}`;
 }
 
-/**
- * Names of the logins the user saved in this run through request_user_login, from the run's events: a
- * name counts when its latest attempt saved (a failed attempt removes the earlier file).
- */
-export function savedUserLogins(db: Db, runId: number): string[] {
-	const rows = db.prepare("SELECT kind, summary FROM run_events WHERE run_id = ? AND kind IN ('user_login','user_login_failed') ORDER BY id").all(runId) as Row[];
-	const latest = new Map<string, boolean>();
-	for (const r of rows) {
-		const name = /^login "([^"]+)"/.exec(String(r.summary))?.[1];
-		if (name) latest.set(name, r.kind === "user_login");
-	}
-	return [...latest].filter(([, saved]) => saved).map(([name]) => name);
+/** One attempt of the user to log in through request_user_login, read from the run's events. */
+export interface LoginAttempt {
+	name: string;
+	at: string;
+	saved: boolean;
+	/** Whether the page only a logged-in user can open was shown; null when no check was made. */
+	logged_in: boolean | null;
+	/** Why nothing was saved. */
+	note?: string;
 }
+
+/** Every login attempt of the run, oldest first. */
+export function loginAttempts(db: Db, runId: number): LoginAttempt[] {
+	const rows = db.prepare("SELECT kind, summary, at FROM run_events WHERE run_id = ? AND kind IN ('user_login','user_login_failed','user_login_declined') ORDER BY id").all(runId) as Row[];
+	const out: LoginAttempt[] = [];
+	for (const r of rows) {
+		const summary = String(r.summary);
+		const name = /^login "([^"]+)"/.exec(summary)?.[1];
+		if (!name) continue;
+		const saved = r.kind === "user_login";
+		const logged_in = /logged-in check passed/.test(summary) ? true : /logged-in check FAILED/.test(summary) ? false : null;
+		const note = saved ? undefined : r.kind === "user_login_declined" ? "the user declined to open the window" : (/ not saved: ([^;]*)/.exec(summary)?.[1] ?? "").trim();
+		out.push({ name, at: String(r.at), saved, logged_in, ...(note ? { note } : {}) });
+	}
+	return out;
+}
+
+/**
+ * The logins the user saved in this run through request_user_login: a name counts when its latest
+ * attempt that reached the save succeeded (a failed save removes the earlier file; declining and cancelling keep it).
+ */
+export function savedLogins(db: Db, runId: number): LoginAttempt[] {
+	const latest = new Map<string, LoginAttempt>();
+	// Declining and cancelling leave the saved file as it was.
+	for (const a of loginAttempts(db, runId)) if (a.saved || !/^the user (declined|cancelled)/.test(a.note ?? "")) latest.set(a.name, a);
+	return [...latest.values()].filter((a) => a.saved);
+}
+
+/** Names of the saved logins. */
+export function savedUserLogins(db: Db, runId: number): string[] {
+	return savedLogins(db, runId).map((a) => a.name);
+}
+
+const loginState = (a: LoginAttempt) => (a.logged_in === true ? "logged-in check passed" : a.logged_in === false ? "logged-in check FAILED: most likely not a logged-in session" : "not checked");
 
 /** Policy in force, sandbox state, and refused accesses of a run, for the planner and workers. */
 export function rulesOfEngagement(db: Db, runId: number, opts: { intentId?: number; recent?: number } = {}): Row {
@@ -76,7 +107,15 @@ export function rulesOfEngagement(db: Db, runId: number, opts: { intentId?: numb
 		...(browserAllowed(pv?.policy) ? { browser: "allowed: workers have the browser tool (headless Chromium); its traffic follows these rules" } : {}),
 		...(ghidraAllowed(pv?.policy) ? { ghidra: "allowed: workers have the security_ghidra_* tools; the Ghidra server runs outside the sandbox, and the tools refuse scripts, deleting and other programs of its project" } : {}),
 		// The planner decides from the record whether a login exists, not from what the chat says.
-		...(browserAllowed(pv?.policy) && opts.intentId === undefined ? { user_logins: savedUserLogins(db, runId) } : {}),
+		...(browserAllowed(pv?.policy) && opts.intentId === undefined
+			? {
+					user_logins: savedLogins(db, runId).map((a) => ({ name: a.name, saved_at: a.at, logged_in: a.logged_in === null ? "not checked" : a.logged_in })),
+					// The saved logins change only through an attempt listed here.
+					login_attempts: loginAttempts(db, runId)
+						.slice(-6)
+						.map((a) => `${a.at} "${a.name}": ${a.saved ? `saved, ${loginState(a)}` : `not saved (${a.note ?? "no reason recorded"})`}`),
+				}
+			: {}),
 		sandbox: enforcement?.sandbox ?? "enforced",
 		...(enforcement?.sandbox === "disabled" ? { sandbox_disabled_reason: enforcement.reason ?? "" } : {}),
 		...(enforcement?.upstream ? { upstream_proxy: enforcement.upstream } : {}),
@@ -102,9 +141,12 @@ export function renderRoeLines(db: Db, runId: number): string[] {
 		if (r.user_logins)
 			lines.push(
 				r.user_logins.length
-					? `  user logins saved: ${r.user_logins.join(", ")} (workers find them in security_get_assignment)`
-					: "  user logins saved: none (request_user_login saves one; workers cannot log in where only the user can)",
+					? `  user logins saved: ${r.user_logins
+							.map((l: { name: string; saved_at: string; logged_in: boolean | string }) => `${l.name} (saved ${l.saved_at}, ${l.logged_in === true ? "logged-in check passed" : l.logged_in === false ? "logged-in check FAILED: most likely not a logged-in session" : "not checked"})`)
+							.join(", ")} (workers find them in security_get_assignment)`
+					: "  user logins saved: none (security_request_user_login saves one; workers cannot log in where only the user can)",
 			);
+		if (r.login_attempts?.length) lines.push(`  login attempts, latest last (a saved login changes only through a new one): ${r.login_attempts.join("; ")}`);
 	}
 	if (r.refused.total) lines.push(`Refused accesses: ${r.refused.total} · recent: ${r.refused.recent.join("; ")}`);
 	return lines;
@@ -468,7 +510,20 @@ function userLoginsField(db: Db, runId: number, artifactDir: string): Row {
 	const dir = loginsDir(dirname(dirname(artifactDir)));
 	const files = listEntries(dir).filter((f) => f.endsWith(".json"));
 	if (!files.length) return {};
-	return { user_logins: files.map((f) => ({ name: f.replace(/\.json$/, ""), state_file: join(dir, f), load: `browser(["state-load", "${join(dir, f)}"])` })) };
+	const saved = new Map(savedLogins(db, runId).map((a) => [a.name, a]));
+	return {
+		user_logins: files.map((f) => {
+			const name = f.replace(/\.json$/, "");
+			const a = saved.get(name);
+			return {
+				name,
+				state_file: join(dir, f),
+				load: `security_browser with args ["state-load", "${join(dir, f)}"]`,
+				// What the window showed when the user saved it; a failed check means the state is most likely not a logged-in session.
+				...(a ? { saved_at: a.at, logged_in: a.logged_in === null ? "not checked" : a.logged_in } : {}),
+			};
+		}),
+	};
 }
 
 /** Shown with a parent from a prior run: it is a lead, not evidence for this run (docs/DESIGN.md §20). */

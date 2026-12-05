@@ -9,7 +9,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
+import { type LoginCheck, loginPlacement, userLogin } from "../browser/login.ts";
 import { BrowserSession } from "../browser/session.ts";
+import type { LoginRequestOptions } from "./client.ts";
 import { type Db, openDb } from "../core/db.ts";
 import { controlDir, recordFiles } from "../core/paths.ts";
 import { labelOf } from "../core/refs.ts";
@@ -39,9 +41,13 @@ export interface HostBinding {
 	targetCaCerts?: string[];
 }
 
-/** One command, as the launcher sends it; or one browser command, as the plugin's security_browser tool sends it. */
+/**
+ * One command, as the launcher sends it; one browser command, as the plugin's security_browser tool
+ * sends it; or the user's login window (docs/DESIGN.md §26.7), which asks back while it is open.
+ */
 export interface ExecRequest {
 	browser?: unknown;
+	login?: LoginRequestOptions;
 	command: string;
 	cwd: string;
 	env: Record<string, string>;
@@ -113,6 +119,42 @@ export async function startHost(binding: HostBinding): Promise<{ close(): Promis
 		return browser.run(args, signal);
 	};
 
+	// The user's login window: one at a time. It holds the proxy's mode while it is open.
+	let loginOpen = false;
+	const loginRun = async (opts: LoginRequestOptions, ask: (frame: Record<string, unknown>) => Promise<unknown>): Promise<unknown> => {
+		if (loginOpen) throw new Error("another login window is open; wait until it is closed");
+		if (!enforcer.browserAllowed()) throw new Error("the policy in force does not allow the browser (browser.use)");
+		if (!unsandboxed && (failure || !sandbox)) throw new Error(`${failure ?? "the sandbox is not running"}; the login window was not opened`);
+		const placement = loginPlacement(opts.channel, !unsandboxed);
+		if (placement.where === "refused") throw new Error(placement.reason);
+		loginOpen = true;
+		try {
+			return await userLogin({
+				name: opts.name,
+				url: opts.url,
+				...(opts.checkUrl ? { checkUrl: opts.checkUrl } : {}),
+				dir: opts.dir,
+				...(sandbox ? { sandbox } : {}),
+				inspect: enforcer.wantsInspection(),
+				observe: opts.observe,
+				channel: opts.channel,
+				timeoutMs: opts.timeoutMs,
+				node: process.execPath,
+				waitForUser: async () => {
+					const a = await ask({ t: "ask", step: "wait" });
+					if (a === true) return true;
+					return a && typeof a === "object" && typeof (a as { message?: unknown }).message === "string" ? { message: (a as { message: string }).message } : false;
+				},
+				onCheckFailed: async (check: LoginCheck) => {
+					const a = await ask({ t: "ask", step: "check", check });
+					return a === "retry" || a === "save" ? a : "cancel";
+				},
+			});
+		} finally {
+			loginOpen = false;
+		}
+	};
+
 	const run = localRunner();
 	const serve = (socket: Socket) => {
 		let head = "";
@@ -121,22 +163,57 @@ export async function startHost(binding: HostBinding): Promise<{ close(): Promis
 		const send = (frame: Record<string, unknown>) => {
 			if (!socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`);
 		};
+		// Lines after the request: the answers to what the login window asks.
+		let waiting: ((line: string | undefined) => void) | undefined;
+		const answer = (frame: Record<string, unknown>): Promise<unknown> =>
+			new Promise((resolve) => {
+				if (socket.destroyed) return resolve(undefined);
+				waiting = (line) => {
+					waiting = undefined;
+					try {
+						resolve(line === undefined ? undefined : (JSON.parse(line) as { answer?: unknown }).answer);
+					} catch {
+						resolve(undefined);
+					}
+				};
+				send(frame);
+			});
 		socket.on("error", () => abort.abort());
-		socket.on("close", () => abort.abort());
+		socket.on("close", () => {
+			abort.abort();
+			waiting?.(undefined);
+		});
 		socket.on("data", (chunk) => {
-			if (started) return;
 			head += chunk.toString("utf8");
+			if (started) {
+				for (let nl = head.indexOf("\n"); nl >= 0; nl = head.indexOf("\n")) {
+					const line = head.slice(0, nl);
+					head = head.slice(nl + 1);
+					waiting?.(line);
+				}
+				return;
+			}
 			const nl = head.indexOf("\n");
 			if (nl < 0) return;
 			started = true;
+			const first = head.slice(0, nl);
+			head = head.slice(nl + 1);
 			let req: ExecRequest;
 			try {
-				req = JSON.parse(head.slice(0, nl)) as ExecRequest;
+				req = JSON.parse(first) as ExecRequest;
 			} catch {
 				send({ t: "x", code: 126, note: "opencode-security: malformed command request" });
 				return void socket.end();
 			}
 			void (async () => {
+				if (req.login !== undefined) {
+					try {
+						send({ t: "r", result: await loginRun(req.login, answer) });
+					} catch (error) {
+						send({ t: "e", message: (error as Error).message });
+					}
+					return void socket.end();
+				}
 				if (req.browser !== undefined) {
 					try {
 						send({ t: "r", text: await browserRun(req.browser, abort.signal) });

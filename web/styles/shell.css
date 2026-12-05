@@ -179,6 +179,14 @@
 .topbar__elapsed {
 	color: var(--muted);
 }
+/* Auto mode (docs/DESIGN.md §36): requests nobody answers in time are answered automatically. */
+.topbar__auto {
+	padding: 0 6px;
+	border-radius: 4px;
+	color: var(--accent);
+	background: var(--tint-accent);
+	cursor: help;
+}
 .topbar .topbar__menu {
 	display: none;
 }
