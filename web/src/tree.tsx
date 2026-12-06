@@ -2,11 +2,24 @@
 // components as a tree, so the reviewer sees what the target is made of. A mark at the start of every
 // row tells at a glance where findings are: on the component itself (filled), somewhere below it
 // (outlined), being worked on, examined with nothing found, or not examined yet.
-import { Spinner } from "./components.tsx";
+import { memo } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { type Store, useStore } from "./client.ts";
+import { Spinner } from "./components.tsx";
 import { categoryName, plural, SEVERITY_NAME } from "./format.ts";
 import { href, onLink } from "./router.ts";
 import { type MapNode, type Overview, SEVERITIES, type Severity } from "./types.ts";
+
+/**
+ * What the pointer is over, shared by the timeline and the components without rendering the rest of
+ * the Overview: the worker under the pointer on the timeline (`ping`), and the workers of the component
+ * under it (`linked`).
+ */
+export interface Hover {
+	ping: Store<number | undefined>;
+	linked: Store<readonly number[]>;
+}
+export const NO_IDS: readonly number[] = [];
 
 const CATEGORIES = ["web", "code", "mobile", "binary"] as const;
 /** This many or more siblings that nobody has looked at fold into one row. */
@@ -43,7 +56,11 @@ const kindName = (kind: string) => KIND[kind] ?? kind.replace(/^[a-z]+\./, "");
 
 function analyse(nodes: MapNode[]): Map<number, Info> {
 	const kids = new Map<number | null, MapNode[]>();
-	for (const n of nodes) kids.set(n.parent_id, [...(kids.get(n.parent_id) ?? []), n]);
+	for (const n of nodes) {
+		const list = kids.get(n.parent_id);
+		if (list) list.push(n);
+		else kids.set(n.parent_id, [n]);
+	}
 	const info = new Map<number, Info>();
 	const visit = (n: MapNode): Finding[] => {
 		const seen = new Map(n.findings.map((f) => [f.id, f]));
@@ -86,12 +103,12 @@ function rows(roots: MapNode[], info: Map<number, Info>, opts: { onlyFindings: b
 		out.push({ type: "node", info: i, depth, trail, last });
 		if (opts.collapsed.has(n.id)) return;
 		const kids = i.kids.filter(keep).sort(sort);
-		const still = kids.filter((k) => quiet(info.get(k.id)!));
-		const fold = still.length >= FOLD_AT && !opts.unfolded.has(n.id);
-		const shown = fold ? kids.filter((k) => !still.includes(k)) : kids;
+		const still = new Set(kids.filter((k) => quiet(info.get(k.id)!)));
+		const fold = still.size >= FOLD_AT && !opts.unfolded.has(n.id);
+		const shown = fold ? kids.filter((k) => !still.has(k)) : kids;
 		const sub = depth ? [...trail, !last] : [];
 		shown.forEach((k, j) => walk(k, depth + 1, sub, j === shown.length - 1 && !fold));
-		if (fold) out.push({ type: "fold", parent: n.id, count: still.length, depth: depth + 1, trail: sub });
+		if (fold) out.push({ type: "fold", parent: n.id, count: still.size, depth: depth + 1, trail: sub });
 	};
 	// Dependencies have no parent of their own; they are listed together after the trees.
 	const own = roots.filter((r) => r.kind !== "code.dependency" && keep(r)).sort(sort);
@@ -278,17 +295,91 @@ function Detail(props: { i: Info; o: Overview; nodes: Map<number, MapNode>; onWo
 
 // ── the card ─────────────────────────────────────────────────────────────
 
-export function ComponentTree(props: { o: Overview; ping: number | undefined; onFocusIntents: (ids: number[]) => void; onWorker: (id: number) => void }) {
-	const { o, ping, onFocusIntents, onWorker } = props;
+/** What a row does; one object for every row, made once. */
+interface RowActions {
+	open: (id: number) => void;
+	toggle: (id: number) => void;
+	enter: (intents: readonly number[]) => void;
+	leave: () => void;
+}
+
+type NodeRow = Extract<Row, { type: "node" }>;
+
+/** One component of the tree. Rendered again only when what it shows changes. */
+const TreeRow = memo(function TreeRow(props: { r: NodeRow; first: boolean; isOpen: boolean; folded: boolean; hl: boolean; running: Set<number>; act: RowActions }) {
+	const { r, first, isOpen, folded, hl, running, act } = props;
+	const n = r.info.node;
+	const tone = r.info.below.length ? "found" : n.active ? "live" : n.examined ? "seen" : "none";
+	const branch = r.info.kids.length > 0;
+	return (
+		<li
+			data-id={n.id}
+			role="treeitem"
+			tabIndex={first ? 0 : -1}
+			aria-expanded={branch ? !folded : undefined}
+			aria-level={r.depth + 1}
+			class={`crow crow--${tone}${r.depth === 0 ? " crow--root" : ""}${isOpen ? " crow--open" : ""}${hl ? " crow--hl" : ""}`}
+			onClick={() => act.open(n.id)}
+			onKeyDown={(e) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					act.open(n.id);
+				}
+			}}
+			onMouseEnter={() => act.enter(n.intents)}
+			onMouseLeave={act.leave}
+		>
+			<Mark i={r.info} />
+			<span class="ctree">
+				<Guides trail={r.trail} last={r.last} depth={r.depth} />
+				{branch ? (
+					<button
+						type="button"
+						class={`ccaret${folded ? "" : " ccaret--open"}`}
+						tabIndex={-1}
+						aria-label={folded ? "Unfold" : "Fold"}
+						onClick={(e) => {
+							e.stopPropagation();
+							act.toggle(n.id);
+						}}
+					/>
+				) : (
+					r.depth > 0 && <span class="ccaret ccaret--leaf" />
+				)}
+				<Name n={n} />
+			</span>
+			<span class="ckind">{kindName(n.kind)}</span>
+			<Worker n={n} running={running} />
+			<Count i={r.info} />
+		</li>
+	);
+});
+
+/**
+ * The card. The tree is worked out again only when the components or the reviewer's choices change,
+ * and each row is rendered again only when its own marks do: pointing at a worker on the timeline
+ * lights its components without rendering the whole tree.
+ */
+export const ComponentTree = memo(function ComponentTree(props: { o: Overview; hover: Hover; onWorker: (id: number) => void }) {
+	const { o, hover, onWorker } = props;
+	const ping = useStore(hover.ping);
 	const nodes = o.components.nodes;
 	const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 	const info = useMemo(() => analyse(nodes), [nodes]);
 	const running = useMemo(() => new Set(o.intents.filter((i) => i.state === "running").map((i) => i.id)), [o.intents]);
-	const cats = CATEGORIES.filter((c) => nodes.some((n) => n.category === c));
-	const worstOf = (c: string) => {
-		const f = nodes.filter((n) => n.category === c).flatMap((n) => n.findings);
-		return f.sort((a, b) => rank(a.severity) - rank(b.severity))[0]?.severity;
-	};
+	// Per category: how many components, and the worst finding on any of them.
+	const stats = useMemo(() => {
+		const out = new Map<string, { count: number; worst: Severity | undefined }>();
+		for (const n of nodes) {
+			const s = out.get(n.category) ?? { count: 0, worst: undefined };
+			s.count++;
+			for (const f of n.findings) if (!s.worst || rank(f.severity) < rank(s.worst)) s.worst = f.severity;
+			out.set(n.category, s);
+		}
+		return out;
+	}, [nodes]);
+	const cats = CATEGORIES.filter((c) => stats.has(c));
+	const worstOf = (c: string) => stats.get(c)?.worst;
 	// The tab with the worst finding opens first; the reviewer's choice stays while the data changes.
 	const first = [...cats].sort((a, b) => (worstOf(a) ? rank(worstOf(a)!) : 9) - (worstOf(b) ? rank(worstOf(b)!) : 9))[0];
 	const [tab, setTab] = useState<string | undefined>();
@@ -300,10 +391,29 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 	const [flash, setFlash] = useState<number | undefined>();
 	const list = useRef<HTMLUListElement>(null);
 
-	const roots = nodes.filter((n) => n.category === cat && (n.parent_id === null || !byId.has(n.parent_id)));
-	const shown = rows(roots, info, { onlyFindings, collapsed, unfolded });
-	const examined = nodes.filter((n) => n.examined).length;
-	const withFindings = nodes.filter((n) => n.findings.length).length;
+	const shown = useMemo(() => {
+		const roots = nodes.filter((n) => n.category === cat && (n.parent_id === null || !byId.has(n.parent_id)));
+		return rows(roots, info, { onlyFindings, collapsed, unfolded });
+	}, [nodes, byId, info, cat, onlyFindings, collapsed, unfolded]);
+	const { examined, withFindings } = useMemo(() => ({ examined: nodes.filter((n) => n.examined).length, withFindings: nodes.filter((n) => n.findings.length).length }), [nodes]);
+	// Which categories hold a component the worker under the pointer worked on.
+	const pinged = useMemo(() => new Set(ping === undefined ? [] : nodes.filter((n) => n.intents.includes(ping)).map((n) => n.category)), [nodes, ping]);
+
+	const act = useMemo<RowActions>(
+		() => ({
+			open: (id) => setOpen((cur) => (cur === id ? undefined : id)),
+			toggle: (id) =>
+				setCollapsed((cur) => {
+					const next = new Set(cur);
+					if (next.has(id)) next.delete(id);
+					else next.add(id);
+					return next;
+				}),
+			enter: (intents) => hover.linked.set(intents),
+			leave: () => hover.linked.set(NO_IDS),
+		}),
+		[hover],
+	);
 
 	// A related component in another tab: switch to it, open its branch, and bring it into view.
 	const go = (id: number) => {
@@ -348,12 +458,6 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 			setCollapsed(next);
 		}
 	};
-	const toggle = (id: number) => {
-		const next = new Set(collapsed);
-		if (next.has(id)) next.delete(id);
-		else next.add(id);
-		setCollapsed(next);
-	};
 
 	return (
 		<article class="card card--12 ccard">
@@ -371,7 +475,7 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 						<div class="ctabs__list" role="tablist" aria-label="Categories">
 							{cats.map((c) => {
 								const worst = worstOf(c);
-								const linked = ping !== undefined && nodes.some((n) => n.category === c && n.intents.includes(ping));
+								const linked = pinged.has(c);
 								return (
 									<button
 										key={c}
@@ -387,7 +491,7 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 									>
 										{worst && <span class={`sq sevfill--${worst}`} title={`Worst finding: ${SEVERITY_NAME[worst]}`} />}
 										{categoryName(c)}
-										<span class="chip__n num">{nodes.filter((n) => n.category === c).length}</span>
+										<span class="chip__n num">{stats.get(c)!.count}</span>
 									</button>
 								);
 							})}
@@ -431,52 +535,18 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 											</li>
 										);
 									const n = r.info.node;
-									const tone = r.info.below.length ? "found" : n.active ? "live" : n.examined ? "seen" : "none";
-									const branch = r.info.kids.length > 0;
 									const isOpen = open === n.id;
-									const hl = (ping !== undefined && n.intents.includes(ping)) || flash === n.id;
 									return [
-										<li
+										<TreeRow
 											key={n.id}
-											data-id={n.id}
-											role="treeitem"
-											tabIndex={k === 0 ? 0 : -1}
-											aria-expanded={branch ? !collapsed.has(n.id) : undefined}
-											aria-level={r.depth + 1}
-											class={`crow crow--${tone}${r.depth === 0 ? " crow--root" : ""}${isOpen ? " crow--open" : ""}${hl ? " crow--hl" : ""}`}
-											onClick={() => setOpen(isOpen ? undefined : n.id)}
-											onKeyDown={(e) => {
-												if (e.key === "Enter" || e.key === " ") {
-													e.preventDefault();
-													setOpen(isOpen ? undefined : n.id);
-												}
-											}}
-											onMouseEnter={() => onFocusIntents(n.intents)}
-											onMouseLeave={() => onFocusIntents([])}
-										>
-											<Mark i={r.info} />
-											<span class="ctree">
-												<Guides trail={r.trail} last={r.last} depth={r.depth} />
-												{branch ? (
-													<button
-														type="button"
-														class={`ccaret${collapsed.has(n.id) ? "" : " ccaret--open"}`}
-														tabIndex={-1}
-														aria-label={collapsed.has(n.id) ? "Unfold" : "Fold"}
-														onClick={(e) => {
-															e.stopPropagation();
-															toggle(n.id);
-														}}
-													/>
-												) : (
-													r.depth > 0 && <span class="ccaret ccaret--leaf" />
-												)}
-												<Name n={n} />
-											</span>
-											<span class="ckind">{kindName(n.kind)}</span>
-											<Worker n={n} running={running} />
-											<Count i={r.info} />
-										</li>,
+											r={r}
+											first={k === 0}
+											isOpen={isOpen}
+											folded={collapsed.has(n.id)}
+											hl={(ping !== undefined && n.intents.includes(ping)) || flash === n.id}
+											running={running}
+											act={act}
+										/>,
 										isOpen && <Detail key={`d${n.id}`} i={r.info} o={o} nodes={byId} onWorker={onWorker} onGo={go} depth={r.depth} trail={r.trail} />,
 									];
 								})}
@@ -511,4 +581,4 @@ export function ComponentTree(props: { o: Overview; ping: number | undefined; on
 			)}
 		</article>
 	);
-}
+});

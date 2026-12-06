@@ -2,7 +2,8 @@
 // the planner and each worker said and ran, with the records they wrote, in time order. Read in pages;
 // on every change notice only what is new or changed since the last cursor is fetched.
 import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { memo } from "preact/compat";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { dataVersion, getJson, type HttpError, useStore } from "./client.ts";
 import { Callout, FencedBlock, Highlight, Icon, Inline, SeverityBadge, Spinner, StatusTag, useTick } from "./components.tsx";
 import { Dropdown } from "./dropdown.tsx";
@@ -24,6 +25,12 @@ interface Feed {
 const order = (a: ActivityItem, b: ActivityItem) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 function merge(items: ActivityItem[], incoming: ActivityItem[]): ActivityItem[] {
+	if (!incoming.length) return items;
+	// The usual case on a live run: only new items, all after the last one held (an item's time does not
+	// change, so one that sorts after the last cannot be held already). They are added at the end.
+	const sorted = [...incoming].sort(order);
+	const last = items[items.length - 1];
+	if (!last || order(last, sorted[0]!) < 0) return items.concat(sorted);
 	const byKey = new Map(items.map((i) => [i.key, i]));
 	for (const i of incoming) byKey.set(i.key, i);
 	return [...byKey.values()].sort(order);
@@ -194,7 +201,7 @@ function inline(text: string): preact.JSX.Element {
  * and fenced code blocks. Built as elements from text, never as HTML; links stay text (the words may
  * come from a target).
  */
-function Said({ text }: { text: string }) {
+const Said = memo(function Said({ text }: { text: string }) {
 	return (
 		<div class="said">
 			{fences(text.replace(/\r/g, "")).map((part, i) =>
@@ -202,7 +209,7 @@ function Said({ text }: { text: string }) {
 			)}
 		</div>
 	);
-}
+});
 
 function SaidProse({ text }: { text: string }) {
 	const blocks = text.split(/\n\s*\n/);
@@ -276,11 +283,16 @@ const TOOL_NAME: Record<string, string> = {
 	request_user_login: "ask login",
 };
 
-function ToolLine({ i, now, who }: { i: ActivityItem; now: number; who?: number | null }) {
+/** Time since `from`, kept by its own clock: a running call's time moves without its turn rendering again. */
+function Elapsed({ from }: { from: string }) {
+	const now = useTick();
+	return <>{seconds(Math.max(0, now - Date.parse(from)))}</>;
+}
+
+const ToolLine = memo(function ToolLine({ i, who }: { i: ActivityItem; who?: number | null }) {
 	const [open, setOpen] = useState(false);
 	const running = i.state === "running";
-	const elapsed = running ? Math.max(0, now - Date.parse(i.at)) : (i.duration_ms ?? 0);
-	const status = running ? seconds(elapsed) : i.state === "error" ? "failed" : i.state === "aborted" ? "stopped" : seconds(elapsed);
+	const status = running ? <Elapsed from={i.at} /> : i.state === "error" ? "failed" : i.state === "aborted" ? "stopped" : seconds(i.duration_ms ?? 0);
 	const canOpen = !!i.detail || i.summary.length > 60;
 	return (
 		<li class={`tool tool--${i.state ?? "ok"}${open ? " tool--open" : ""}${who !== undefined ? " tool--who" : ""}`}>
@@ -306,10 +318,10 @@ function ToolLine({ i, now, who }: { i: ActivityItem; now: number; who?: number 
 			)}
 		</li>
 	);
-}
+});
 
 /** A record the speaker wrote. A finding is a card; facts, disputes, and the rest are a tag and a line. */
-function RecordLine({ i }: { i: ActivityItem }) {
+const RecordLine = memo(function RecordLine({ i }: { i: ActivityItem }) {
 	if (i.kind === "finding_reported") {
 		const m = /^finding #(\d+) \[(\w+)\] (.*)$/.exec(i.summary);
 		const id = i.finding?.id ?? (m ? Number(m[1]) : undefined);
@@ -347,19 +359,18 @@ function RecordLine({ i }: { i: ActivityItem }) {
 			<span>{text}</span>
 		</li>
 	);
-}
+});
 
-function speaker(t: Extract<Turn, { kind: "turn" }>, names: Map<number, IntentBrief>, channel: Channel): { name: string; about?: string } {
+function speaker(t: Extract<Turn, { kind: "turn" }>, title: string | undefined, channel: Channel): { name: string; about?: string } {
 	if (t.mixed) return { name: `Workers ${[...new Set(t.items.map(({ i }) => i.intent_id))].map((n) => `#${n}`).join(", ")}` };
 	if (t.actor === "user") return { name: "You" };
 	if (t.actor === "planner") return { name: "Planner" };
 	if (t.actor === "front") return { name: "Front session" };
-	const intent = t.intent !== null ? names.get(t.intent) : undefined;
-	return { name: `Worker #${t.intent ?? "?"}`, ...(channel === "all" && intent ? { about: intent.title } : {}) };
+	return { name: `Worker #${t.intent ?? "?"}`, ...(channel === "all" && title !== undefined ? { about: title } : {}) };
 }
 
 /** A worker's end, attention, or steering, as a status word in its own turn (started is shown by the turn). */
-function StatusLine({ i }: { i: ActivityItem }) {
+const StatusLine = memo(function StatusLine({ i }: { i: ActivityItem }) {
 	const text = i.summary.replace(/^intent #\d+ /, "");
 	const m = /^([a-z][a-z ()]*?)(?::\s*(.*))?$/s.exec(text);
 	const word = i.kind === "intent_attention" ? "needs attention" : (m?.[1] ?? text).trim();
@@ -371,7 +382,7 @@ function StatusLine({ i }: { i: ActivityItem }) {
 			{rest && <span class="status__rest">{rest}</span>}
 		</li>
 	);
-}
+});
 
 // Avatars (DESIGN.md §5.5): block icons on the logo's grid, light on dark. The planner is an org chart
 // (one hands work to several); a worker is a prompt.
@@ -395,20 +406,25 @@ function Avatar({ kind, live = false }: { kind: "planner" | "worker"; live?: boo
 }
 
 /** A call that waits for the user (a question, rules, a login): shown as the kind of answer it waits for, until answered. What it asks is read in opencode. */
-function WaitBox({ i, now }: { i: ActivityItem; now: number }) {
+function WaitBox({ i }: { i: ActivityItem }) {
 	const what: Record<string, string> = { ask_user_question: "Waiting for your answer", request_policy_approval: "Waiting for your approval", request_user_login: "Waiting for your login" };
 	return (
 		<div class="waitbox">
 			<span class="waitbox__label">{what[i.tool ?? ""] ?? "Waiting for you"}</span>
-			<span class="waitbox__note">Answer in opencode to continue. Waiting for {seconds(Math.max(0, now - Date.parse(i.at)))}.</span>
+			<span class="waitbox__note">Answer in opencode to continue. Waiting for <Elapsed from={i.at} />.</span>
 		</div>
 	);
 }
 
 const WAITS = new Set(["ask_user_question", "request_policy_approval", "request_user_login"]);
 
-function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { kind: "turn" }>; names: Map<number, IntentBrief>; channel: Channel; now: number; onChannel: (c: Channel) => void }) {
-	const who = speaker(t, names, channel);
+/**
+ * One speaker's turn. Given only what it shows (the worker's title, whether it runs), and the same turn
+ * object while its items are the same (useStableTurns), so it renders again only when it changed.
+ */
+const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn" }>; title: string | undefined; running: boolean; channel: Channel; onChannel: (c: Channel) => void }) {
+	const { t, title, running, channel, onChannel } = props;
+	const who = speaker(t, title, channel);
 	if (t.actor === "user")
 		return (
 			<div class="turn turn--user">
@@ -431,7 +447,7 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 		if (last && last.kind === kind && kind !== "say" && kind !== "wait") last.items.push(i);
 		else groups.push({ key: i.key, kind, items: [i] });
 	}
-	const live = !t.mixed && t.actor === "worker" && t.intent !== null && names.get(t.intent)?.state === "running";
+	const live = !t.mixed && t.actor === "worker" && t.intent !== null && running;
 	return (
 		<div class={`turn turn--${t.actor}`}>
 			<Avatar kind={t.actor === "planner" || t.actor === "front" ? "planner" : "worker"} live={live} />
@@ -453,11 +469,11 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 							<Said text={g.items[0]!.detail ?? ""} />
 						</div>
 					) : g.kind === "wait" ? (
-						<WaitBox key={g.key} i={g.items[0]!} now={now} />
+						<WaitBox key={g.key} i={g.items[0]!} />
 					) : g.kind === "tools" ? (
 						<ul key={g.key} class="tools">
 							{g.items.map((i) => (
-								<ToolLine key={i.key} i={i} now={now} {...(t.mixed ? { who: i.intent_id } : {})} />
+								<ToolLine key={i.key} i={i} {...(t.mixed ? { who: i.intent_id } : {})} />
 							))}
 						</ul>
 					) : g.kind === "status" ? (
@@ -477,7 +493,7 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 			</div>
 		</div>
 	);
-}
+});
 
 /** What a run-level event is about, as the label of its line. */
 function runLabel(i: ActivityItem): { label: string; tone: "" | "good" | "warn" } {
@@ -491,7 +507,7 @@ function runLabel(i: ActivityItem): { label: string; tone: "" | "good" | "warn" 
 }
 
 /** A run-level event (scope, rules, goals, run state): a labelled line with no speaker. */
-function RunLine({ i }: { i: ActivityItem }) {
+const RunLine = memo(function RunLine({ i }: { i: ActivityItem }) {
 	const { label, tone } = runLabel(i);
 	const text = i.summary.charAt(0).toUpperCase() + i.summary.slice(1);
 	return (
@@ -501,7 +517,7 @@ function RunLine({ i }: { i: ActivityItem }) {
 			<span class="runline__time small num">{clock(new Date(i.at))}</span>
 		</div>
 	);
-}
+});
 
 /** Running workers with no call open are thinking or writing. */
 function Working({ intents, items, channel }: { intents: IntentBrief[]; items: ActivityItem[]; channel: Channel }) {
@@ -521,7 +537,33 @@ function Working({ intents, items, channel }: { intents: IntentBrief[]; items: A
 	);
 }
 
-export function ActivityPane(props: { runId: number; live: boolean; intents: IntentBrief[]; channel: Channel; onChannel: (c: Channel) => void }) {
+const sameTurn = (a: Turn, b: Turn): boolean => {
+	if (a.kind === "run" || b.kind === "run") return a.kind === b.kind && (a as Extract<Turn, { kind: "run" }>).item === (b as Extract<Turn, { kind: "run" }>).item;
+	return a.actor === b.actor && a.intent === b.intent && !!a.mixed === !!b.mixed && a.items.length === b.items.length && a.items.every((x, k) => x.i === b.items[k]!.i && x.r === b.items[k]!.r);
+};
+
+/** The turns, with each one that holds the same items as before given as the same object, so it is not rendered again. */
+function useStableTurns(list: Turn[]): Turn[] {
+	const last = useRef(new Map<string, Turn>());
+	return useMemo(() => {
+		const before = last.current;
+		const out = list.map((t) => {
+			const old = before.get(t.key);
+			return old && sameTurn(old, t) ? old : t;
+		});
+		last.current = new Map(out.map((t) => [t.key, t]));
+		return out;
+	}, [list]);
+}
+
+/**
+ * Items of the conversation that are put in the page at the end (DESIGN.md §5.5): earlier ones are held
+ * and shown with "Show earlier activity" before older pages are asked for. A long run's pane stays light.
+ */
+const WINDOW_ITEMS = 400;
+const size = (t: Turn) => (t.kind === "run" ? 1 : t.items.length);
+
+export const ActivityPane = memo(function ActivityPane(props: { runId: number; live: boolean; intents: IntentBrief[]; channel: Channel; onChannel: (c: Channel) => void }) {
 	const { runId, live, intents, channel, onChannel } = props;
 	const { feed, error, earlier } = useFeed(runId);
 	const scroller = useRef<HTMLDivElement>(null);
@@ -531,10 +573,26 @@ export function ActivityPane(props: { runId: number; live: boolean; intents: Int
 	const [unseen, setUnseen] = useState(0);
 	const [loadingEarlier, setLoadingEarlier] = useState(false);
 	const anchor = useRef<number | undefined>(undefined);
-	const names = new Map(intents.map((i) => [i.id, i]));
-	const visible = (feed?.items ?? []).map((i) => ({ i, r: role(i, feed?.recorded ?? false) })).filter(({ i, r }) => r !== "hidden" && inChannel(i, channel, r));
-	const anyRunning = visible.some(({ i }) => i.state === "running");
-	const now = useTick(live && anyRunning);
+	const names = useMemo(() => new Map(intents.map((i) => [i.id, i])), [intents]);
+	const items = feed?.items;
+	const recorded = feed?.recorded ?? false;
+	const visible = useMemo(() => (items ?? []).map((i) => ({ i, r: role(i, recorded) })).filter(({ i, r }) => r !== "hidden" && inChannel(i, channel, r)), [items, recorded, channel]);
+	const all = useStableTurns(useMemo(() => (channel === "all" ? mergeTools(turns(visible)) : turns(visible)), [visible, channel]));
+
+	// The window: as many turns from the end as WINDOW_ITEMS holds (more after "Show earlier activity").
+	// While the reader is above the end, what arrives widens it, so the turns being read stay in place.
+	const [, redraw] = useState(0);
+	const budget = useRef(WINDOW_ITEMS);
+	const counted = useRef<{ scope: string; total: number }>({ scope: "", total: 0 });
+	const total = visible.length;
+	const scope = `${runId}:${channel}`;
+	if (counted.current.scope !== scope) budget.current = WINDOW_ITEMS;
+	else if (total > counted.current.total && !atBottom.current) budget.current += total - counted.current.total;
+	else if (atBottom.current && budget.current > WINDOW_ITEMS && total !== counted.current.total) budget.current = WINDOW_ITEMS;
+	counted.current = { scope, total };
+	let start = all.length;
+	for (let held = 0; start > 0 && (held + size(all[start - 1]!) <= budget.current || start === all.length); ) held += size(all[--start]!);
+	const shown = start ? all.slice(start) : all;
 
 	// Follow the end while the reader is there; otherwise count what arrived below.
 	useLayoutEffect(() => {
@@ -546,7 +604,7 @@ export function ActivityPane(props: { runId: number; live: boolean; intents: Int
 		} else if (atBottom.current) el.scrollTop = el.scrollHeight;
 		else if (visible.length > seen.current) setUnseen((n) => n + visible.length - seen.current);
 		seen.current = visible.length;
-	}, [visible.length, feed?.items]);
+	}, [visible.length, feed?.items, shown.length]);
 
 	// A pane that was hidden (the narrow layout's Summary tab) or resized keeps its end in view.
 	useEffect(() => {
@@ -586,8 +644,14 @@ export function ActivityPane(props: { runId: number; live: boolean; intents: Int
 	};
 	const showEarlier = async () => {
 		const el = scroller.current;
-		setLoadingEarlier(true);
 		if (el) anchor.current = el.scrollHeight - el.scrollTop;
+		// Turns already held come first; older pages are asked for once all are shown.
+		if (start > 0) {
+			budget.current += WINDOW_ITEMS;
+			redraw((n) => n + 1);
+			return;
+		}
+		setLoadingEarlier(true);
 		try {
 			await earlier();
 		} finally {
@@ -634,16 +698,18 @@ export function ActivityPane(props: { runId: number; live: boolean; intents: Int
 				{feed && !feed.recorded && (
 					<p class="activity__note small">Command-level detail was not recorded for this run. The conversation is built from its record events.</p>
 				)}
-				{feed?.more && (
+				{(feed?.more || start > 0) && (
 					<button type="button" class="btn btn--tertiary btn--small activity__earlier" onClick={showEarlier} disabled={loadingEarlier}>
 						{loadingEarlier ? "Loading" : "Show earlier activity"}
 					</button>
 				)}
 				{feed && !visible.length && <p class="activity__note">{channel === "all" ? "Nothing has happened in this run yet." : "Nothing recorded for this channel yet."}</p>}
 				<div class="convo" ref={convo}>
-					{(channel === "all" ? mergeTools(turns(visible)) : turns(visible)).map((t) => (
-						<Fragment key={t.key}>{t.kind === "run" ? <RunLine i={t.item} /> : <TurnView t={t} names={names} channel={channel} now={now} onChannel={onChannel} />}</Fragment>
-					))}
+					{shown.map((t) => {
+						if (t.kind === "run") return <RunLine key={t.key} i={t.item} />;
+						const intent = t.intent !== null && !t.mixed ? names.get(t.intent) : undefined;
+						return <TurnView key={t.key} t={t} title={intent?.title} running={intent?.state === "running"} channel={channel} onChannel={onChannel} />;
+					})}
 					{live && feed && <Working intents={intents} items={feed.items} channel={channel} />}
 				</div>
 			</div>
@@ -655,4 +721,4 @@ export function ActivityPane(props: { runId: number; live: boolean; intents: Int
 			)}
 		</section>
 	);
-}
+});

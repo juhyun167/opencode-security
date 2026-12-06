@@ -2,16 +2,16 @@
 // left; the Activity conversation on the right, from the top bar to the bottom of the window.
 // Cards answer, in order: what was found and how bad, how well established, what needs a look, what
 // kinds of weakness, how much was covered, which goals are met, where in the target, and how the work went.
-import { createPortal } from "preact/compat";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { createPortal, memo } from "preact/compat";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ActivityPane, type Channel } from "./activity.tsx";
-import { useResource } from "./client.ts";
+import { Store, useResource, useStore } from "./client.ts";
 import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
 import { categoryName, clock, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
-import { ComponentTree } from "./tree.tsx";
+import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -191,7 +191,7 @@ function Card(props: { title: string; note?: string; span: 5 | 6 | 7 | 12; child
  * how many can be relied on and which still need a check (in words, by severity), and the findings
  * themselves worst first (three rows, then the list scrolls).
  */
-function FindingsCard({ o }: { o: Overview }) {
+const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 	const total = SEVERITIES.reduce((n, s) => n + o.findings.severity[s], 0);
 	const R = 46;
 	const C = 2 * Math.PI * R;
@@ -239,7 +239,8 @@ function FindingsCard({ o }: { o: Overview }) {
 							/>
 						))}
 					<text x="60" y="64" class={`donut__n${total >= 100 ? " donut__n--long" : ""}${risen.has("total") ? " donut__n--up" : ""}`}>
-						{useCount(total)}
+						{/* Its own component: while it counts up, only the number renders again. */}
+						<Count n={total} />
 					</text>
 					<text x="60" y="82" class="donut__of">
 						{total === 1 ? "finding" : "findings"}
@@ -320,7 +321,7 @@ function FindingsCard({ o }: { o: Overview }) {
 			)}
 		</Card>
 	);
-}
+});
 
 // ── usage: cost, time, tokens ────────────────────────────────────────────
 
@@ -408,12 +409,14 @@ function Split({ parts, label }: { parts: Array<{ n: number; name: string; value
 /**
  * Cost, time, and tokens of the run (DESIGN.md §5.5). The planner is counted per reply and running
  * workers after each of theirs, so while the run is live the numbers move; the card says so and shows
- * each increase for a moment. Where it went, per worker, opens below.
+ * each increase for a moment. Where it went, per worker, opens below. The card keeps its own clock,
+ * so the times it shows move without the rest of the Overview rendering again.
  */
-function UsageCard({ o, now }: { o: Overview; now: number }) {
+const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 	const u = o.usage;
 	const [open, setOpen] = useState(false);
 	const live = LIVE.has(o.run.status);
+	const now = useTick(live);
 	const counting = live && u.live > 0;
 	const cost = useGrowth(u.total.cost);
 	const tok = u.total.input + u.total.output + u.total.cacheRead + u.total.cacheWrite;
@@ -562,7 +565,7 @@ function UsageCard({ o, now }: { o: Overview; now: number }) {
 			)}
 		</article>
 	);
-}
+});
 
 // ── needs your attention ─────────────────────────────────────────────────
 
@@ -624,7 +627,7 @@ function AttentionRow({ a, onWorker }: { a: Attention; onWorker: (id: number) =>
  * unconfirmed critical or high finding before the rest, then the newest), and how many more there are.
  * The rest open below it. Nothing is shown when nothing needs a look.
  */
-function AttentionBanner({ o, onWorker }: { o: Overview; onWorker: (id: number) => void }) {
+const AttentionBanner = memo(function AttentionBanner({ o, onWorker }: { o: Overview; onWorker: (id: number) => void }) {
 	const [open, setOpen] = useState(false);
 	const lead = o.attention.find((a) => a.tone === "red") ?? o.attention[0];
 	if (!lead) return null;
@@ -653,7 +656,7 @@ function AttentionBanner({ o, onWorker }: { o: Overview; onWorker: (id: number) 
 			)}
 		</section>
 	);
-}
+});
 
 // ── weakness types: where the findings of each severity fall, by family and type ──
 
@@ -666,7 +669,7 @@ const TYPES_FROM = 540;
  * Severity, then family of weakness, then type (DESIGN.md §5.5): which kinds the serious findings fall
  * under. A type opens the Findings view searched for it; its CWEs are in its title.
  */
-function WeaknessCard({ o }: { o: Overview }) {
+const WeaknessCard = memo(function WeaknessCard({ o }: { o: Overview }) {
 	const box = useRef<HTMLDivElement>(null);
 	const [wide, setWide] = useState(true);
 	useLayoutEffect(() => {
@@ -716,11 +719,11 @@ function WeaknessCard({ o }: { o: Overview }) {
 			</div>
 		</Card>
 	);
-}
+});
 
 // ── goals ────────────────────────────────────────────────────────────────
 
-function GoalsCard({ o }: { o: Overview }) {
+const GoalsCard = memo(function GoalsCard({ o }: { o: Overview }) {
 	const met = o.goals.filter((g) => g.state === "met").length;
 	return (
 		<Card title="Goals" note={`${met} of ${o.goals.length} met`} span={12}>
@@ -741,7 +744,7 @@ function GoalsCard({ o }: { o: Overview }) {
 			</div>
 		</Card>
 	);
-}
+});
 
 // ── work: one bar per intent on the run's time, its findings at the end ──
 
@@ -780,22 +783,35 @@ function barClass(i: IntentBrief): string {
 /** How far the hover card sits from the pointer, and from the edges of the window. */
 const TIP_GAP = 12;
 
+type Point = { x: number; y: number };
+
 /**
  * What a row of the timeline is, at a readable size: the card follows the pointer, to its lower right,
  * and turns to the other side at the edges of the window. It is put in the body, so no card clips it.
+ * The pointer's position is read from `point` and the card is moved in place (`place`), so following
+ * the pointer renders nothing again.
  */
-function IntentTip({ i, now, point }: { i: IntentBrief; now: number; point: { x: number; y: number } }) {
+function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; point: { current: Point }; place: { current: (() => void) | undefined } }) {
 	const el = useRef<HTMLDivElement>(null);
-	useLayoutEffect(() => {
+	const position = () => {
 		const tip = el.current;
 		if (!tip) return;
+		const { x: px, y: py } = point.current;
 		const { offsetWidth: w, offsetHeight: h } = tip;
-		const right = point.x + TIP_GAP + w <= innerWidth - TIP_GAP;
-		const below = point.y + TIP_GAP + h <= innerHeight - TIP_GAP;
-		const x = right ? point.x + TIP_GAP : Math.max(TIP_GAP, point.x - TIP_GAP - w);
-		const y = below ? point.y + TIP_GAP : Math.max(TIP_GAP, point.y - TIP_GAP - h);
+		const right = px + TIP_GAP + w <= innerWidth - TIP_GAP;
+		const below = py + TIP_GAP + h <= innerHeight - TIP_GAP;
+		const x = right ? px + TIP_GAP : Math.max(TIP_GAP, px - TIP_GAP - w);
+		const y = below ? py + TIP_GAP : Math.max(TIP_GAP, py - TIP_GAP - h);
 		tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
-	});
+	};
+	place.current = position;
+	useLayoutEffect(position);
+	useEffect(
+		() => () => {
+			place.current = undefined;
+		},
+		[],
+	);
 	const method = i.method ? (METHOD_NAME[i.method] ?? i.method.replace(/_/g, " ")) : null;
 	return createPortal(
 		<div class="tip" ref={el} role="tooltip" id="tl-tip">
@@ -822,12 +838,72 @@ function IntentTip({ i, now, point }: { i: IntentBrief; now: number; point: { x:
 	);
 }
 
-function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (id: number) => void; onHover: (id: number | undefined) => void; linked: number[] }) {
-	const { o, now, channel, onPick, onHover, linked } = props;
+/** What a timeline row does with the pointer and the keyboard; one object for every row, made once. */
+interface RowActions {
+	pick: (id: number) => void;
+	enter: (id: number) => void;
+	move: (id: number, p: Point) => void;
+	focus: (id: number, p: Point) => void;
+	blur: () => void;
+}
+
+/** One row of the timeline. Rendered again only when what it shows changes. */
+const TimelineRow = memo(function TimelineRow(props: { i: IntentBrief; n: number; left: string; right: string; on: boolean; linked: boolean; described: boolean; act: RowActions }) {
+	const { i, n, left, right, on, linked, described, act } = props;
+	return (
+		<button
+			type="button"
+			role="listitem"
+			class={`tl${on ? " tl--on" : ""}${linked ? " tl--linked" : ""}`}
+			onClick={() => act.pick(i.id)}
+			onMouseEnter={() => act.enter(i.id)}
+			onMouseMove={(e) => act.move(i.id, { x: e.clientX, y: e.clientY })}
+			onFocus={(e) => {
+				// From the keyboard there is no pointer: the card goes under the row's label.
+				if (!e.currentTarget.matches(":focus-visible")) return;
+				const r = e.currentTarget.getBoundingClientRect();
+				act.focus(i.id, { x: r.left, y: r.bottom - TIP_GAP / 2 });
+			}}
+			onBlur={act.blur}
+			aria-describedby={described ? "tl-tip" : undefined}
+			aria-label={`#${i.id} ${i.title}: ${i.state}. Show its activity.`}
+		>
+			<span class="tl__label">
+				<span class="tl__id num">#{i.id}</span>
+				{i.title}
+			</span>
+			<span class="tl__track">
+				<span class={`tl__bar ${barClass(i)}`} style={{ left, width: `max(4px, calc(${right} - ${left}))`, "--i": String(n) }}>
+					{i.state === "running" && <Spinner class="tl__spin" />}
+				</span>
+			</span>
+			<span class="tl__result">
+				{i.findings && (
+					<>
+						<span class={`sq sevfill--${i.findings.worst}`} aria-hidden="true" />
+						<span class="num" aria-label={`${plural(i.findings.count, "finding")}, worst ${i.findings.worst}`}>
+							{i.findings.count}
+						</span>
+					</>
+				)}
+			</span>
+		</button>
+	);
+});
+
+/** Ticks of the timeline: about one pixel of a running bar's growth on a wide card, at least a second apart. */
+const tickMs = (spanMs: number) => Math.min(10_000, Math.max(1000, Math.round(spanMs / 800)));
+
+const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; onPick: (id: number) => void; hover: Hover }) {
+	const { o, channel, onPick, hover } = props;
+	const live = LIVE.has(o.run.status);
+	// The card keeps its own clock; on a long run the bars move less than a pixel a second, so it ticks less often.
+	const now = useTick(live, tickMs(span(o, Date.now()).to));
 	const { from, to, at } = span(o, now);
 	const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100)).toFixed(2)}%`;
-	const rows = [...o.intents].filter((i) => i.started_at).sort((a, b) => Date.parse(a.started_at!) - Date.parse(b.started_at!));
+	const rows = useMemo(() => o.intents.filter((i) => i.started_at).sort((a, b) => Date.parse(a.started_at!) - Date.parse(b.started_at!)), [o.intents]);
 	const done = o.intents.filter((i) => !["open", "queued", "running", "paused"].includes(i.state)).length;
+	const linked = useStore(hover.linked);
 	// A long run keeps a fixed height and scrolls; it opens at the latest intents, where the live ones are.
 	const list = useRef<HTMLDivElement>(null);
 	const opened = useRef(false);
@@ -837,10 +913,35 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 		opened.current = true;
 		el.scrollTop = el.scrollHeight;
 	}, [rows.length]);
-	// The row under the pointer (or the one the keyboard is on) and where its card goes.
-	const [tip, setTip] = useState<{ id: number; x: number; y: number }>();
-	const tipped = tip && rows.find((i) => i.id === tip.id);
+	// The row under the pointer (or the one the keyboard is on); where its card goes is kept apart.
+	const [tip, setTip] = useState<number>();
+	const tipRef = useRef<number>();
+	tipRef.current = tip;
+	const point = useRef<Point>({ x: 0, y: 0 });
+	const place = useRef<() => void>();
+	const pickRef = useRef(onPick);
+	pickRef.current = onPick;
+	const act = useMemo<RowActions>(
+		() => ({
+			pick: (id) => pickRef.current(id),
+			enter: (id) => hover.ping.set(id),
+			move: (id, p) => {
+				point.current = p;
+				if (tipRef.current !== id) setTip(id);
+				else place.current?.();
+			},
+			focus: (id, p) => {
+				point.current = p;
+				setTip(id);
+				place.current?.();
+			},
+			blur: () => setTip(undefined),
+		}),
+		[hover],
+	);
+	const tipped = tip !== undefined ? rows.find((i) => i.id === tip) : undefined;
 	const note = `${plural(o.intents.length, "intent")} · ${done} done${o.activity.recorded ? ` · ${plural(o.activity.commands, "command")}` : ""}`;
+	const nowAt = Math.min(at(now), to);
 	return (
 		<Card title="Work" note={note} span={12}>
 			<div class="card__body">
@@ -850,55 +951,24 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 					<div
 						class="timeline"
 						onMouseLeave={() => {
-							onHover(undefined);
+							hover.ping.set(undefined);
 							setTip(undefined);
 						}}
 					>
 						<div class={`timeline__rows${rows.length > TIMELINE_ROWS ? " timeline__rows--scroll" : ""}`} role="list" ref={list} tabIndex={rows.length > TIMELINE_ROWS ? 0 : undefined} aria-label="Intents over time">
-							{rows.map((i, n) => {
-								const start = at(Date.parse(i.started_at!));
-								const end = i.ended_at ? at(Date.parse(i.ended_at)) : Math.min(at(now), to);
-								return (
-									<button
-										key={i.id}
-										type="button"
-										role="listitem"
-										class={`tl${channel === i.id ? " tl--on" : ""}${linked.includes(i.id) ? " tl--linked" : ""}`}
-										onClick={() => onPick(i.id)}
-										onMouseEnter={() => onHover(i.id)}
-										onMouseMove={(e) => setTip({ id: i.id, x: e.clientX, y: e.clientY })}
-										onFocus={(e) => {
-											// From the keyboard there is no pointer: the card goes under the row's label.
-											if (!e.currentTarget.matches(":focus-visible")) return;
-											const r = e.currentTarget.getBoundingClientRect();
-											setTip({ id: i.id, x: r.left, y: r.bottom - TIP_GAP / 2 });
-										}}
-										onBlur={() => setTip(undefined)}
-										aria-describedby={tip?.id === i.id ? "tl-tip" : undefined}
-										aria-label={`#${i.id} ${i.title}: ${i.state}. Show its activity.`}
-									>
-										<span class="tl__label">
-											<span class="tl__id num">#{i.id}</span>
-											{i.title}
-										</span>
-										<span class="tl__track">
-											<span class={`tl__bar ${barClass(i)}`} style={{ left: pct(start), width: `max(4px, calc(${pct(end)} - ${pct(start)}))`, "--i": String(n) }}>
-												{i.state === "running" && <Spinner class="tl__spin" />}
-											</span>
-										</span>
-										<span class="tl__result">
-											{i.findings && (
-												<>
-													<span class={`sq sevfill--${i.findings.worst}`} aria-hidden="true" />
-													<span class="num" aria-label={`${plural(i.findings.count, "finding")}, worst ${i.findings.worst}`}>
-														{i.findings.count}
-													</span>
-												</>
-											)}
-										</span>
-									</button>
-								);
-							})}
+							{rows.map((i, n) => (
+								<TimelineRow
+									key={i.id}
+									i={i}
+									n={n}
+									left={pct(at(Date.parse(i.started_at!)))}
+									right={pct(i.ended_at ? at(Date.parse(i.ended_at)) : nowAt)}
+									on={channel === i.id}
+									linked={linked.includes(i.id)}
+									described={tip === i.id}
+									act={act}
+								/>
+							))}
 						</div>
 						<div class="tl tl--axis" aria-hidden="true">
 							<span />
@@ -913,29 +983,54 @@ function WorkCard(props: { o: Overview; now: number; channel: Channel; onPick: (
 						</div>
 					</div>
 				)}
-				{tip && tipped && <IntentTip i={tipped} now={now} point={tip} />}
+				{tipped && <IntentTip i={tipped} now={now} point={point} place={place} />}
 				{o.intents.length > rows.length && <p class="small muted">{plural(o.intents.length - rows.length, "intent")} not started yet.</p>}
 			</div>
 		</Card>
 	);
-}
+});
 
 // ── the view ─────────────────────────────────────────────────────────────
 
+/** The statement, the run's state, and the request. The time in a finished run's statement does not move. */
+const OverviewHead = memo(function OverviewHead({ o }: { o: Overview }) {
+	return (
+		<div class="ovhead">
+			<Statement parts={statement(o, Date.now())} />
+			<RunLine o={o} />
+			<Request text={o.run.request} />
+			{o.run.continuations?.map((c, n) => (
+				<Request
+					key={c.at}
+					id={`run-continued-${n}`}
+					label="Continued"
+					text={c.message || "Continued without a message"}
+					note={`${localTime(c.at)} · was ${c.previous_status}${c.confirmed ? (c.goal_ids.length ? ` · ${plural(c.goal_ids.length, "goal")} added` : "") : " · waiting for your approval"}`}
+				/>
+			))}
+		</div>
+	);
+});
+
+const NO_INTENTS: IntentBrief[] = [];
+
+/**
+ * The Overview. It renders again only when its data or its own choices change: every card is memo'd and
+ * keeps its own clock, the answer's unchanged parts keep their identity (client.ts share), and what the
+ * pointer is over goes through `hover`, which only the timeline and the components read.
+ */
 export function OverviewView({ runId }: { runId: number }) {
 	const res = useResource<Overview>(`/api/runs/${runId}/overview`);
 	const [channel, setChannel] = useState<Channel>("all");
 	const [tab, setTab] = useState<"summary" | "activity">("summary");
-	const [ping, setPing] = useState<number | undefined>();
-	const [linked, setLinked] = useState<number[]>([]);
+	const hover = useMemo<Hover>(() => ({ ping: new Store<number | undefined>(undefined), linked: new Store<readonly number[]>(NO_IDS) }), []);
 	const o = res.data;
 	const live = !!o && LIVE.has(o.run.status);
-	const now = useTick(live);
 	useEffect(() => setChannel("all"), [runId]);
-	const pick = (c: Channel) => {
+	const pick = useCallback((c: Channel) => {
 		setChannel(c);
 		setTab("activity");
-	};
+	}, []);
 	return (
 		<div class={`overview overview--${tab}`}>
 			<div class="overview__tabs" role="tablist" aria-label="Overview">
@@ -950,33 +1045,20 @@ export function OverviewView({ runId }: { runId: number }) {
 				{res.error && !o && <Callout tone="error">The run could not be read: {res.error.message}.</Callout>}
 				{o && (
 					<>
-						<div class="ovhead">
-							<Statement parts={statement(o, now)} />
-							<RunLine o={o} />
-							<Request text={o.run.request} />
-							{o.run.continuations?.map((c, n) => (
-								<Request
-									key={c.at}
-									id={`run-continued-${n}`}
-									label="Continued"
-									text={c.message || "Continued without a message"}
-									note={`${localTime(c.at)} · was ${c.previous_status}${c.confirmed ? (c.goal_ids.length ? ` · ${plural(c.goal_ids.length, "goal")} added` : "") : " · waiting for your approval"}`}
-								/>
-							))}
-						</div>
+						<OverviewHead o={o} />
 						<div class="dash">
 							<AttentionBanner o={o} onWorker={pick} />
 							<FindingsCard o={o} />
-							<UsageCard o={o} now={now} />
+							<UsageCard o={o} />
 							<WeaknessCard o={o} />
 							<GoalsCard o={o} />
-							<ComponentTree o={o} ping={ping} onFocusIntents={setLinked} onWorker={pick} />
-							<WorkCard o={o} now={now} channel={channel} onPick={pick} onHover={setPing} linked={linked} />
+							<ComponentTree o={o} hover={hover} onWorker={pick} />
+							<WorkCard o={o} channel={channel} onPick={pick} hover={hover} />
 						</div>
 					</>
 				)}
 			</div>
-			<ActivityPane runId={runId} live={live} intents={o?.intents ?? []} channel={channel} onChannel={setChannel} />
+			<ActivityPane runId={runId} live={live} intents={o?.intents ?? NO_INTENTS} channel={channel} onChannel={setChannel} />
 		</div>
 	);
 }

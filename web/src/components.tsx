@@ -217,14 +217,18 @@ export function useRises(counts: Readonly<Record<string, number>>, scope: unknow
 const NONE: ReadonlySet<number> = new Set();
 const NONE_KEYS: ReadonlySet<string> = new Set();
 
-/** Re-render every second, for elapsed times. */
-export function useTick(on = true): number {
+/**
+ * Re-render every `ms` (a second by default), for elapsed times. Only the component that shows the
+ * time should call it: everything it renders is rendered again on each tick.
+ */
+export function useTick(on = true, ms = 1000): number {
 	const [now, setNow] = useState(Date.now());
 	useEffect(() => {
 		if (!on) return;
-		const t = setInterval(() => setNow(Date.now()), 1000);
+		setNow(Date.now());
+		const t = setInterval(() => setNow(Date.now()), ms);
 		return () => clearInterval(t);
-	}, [on]);
+	}, [on, ms]);
 	return now;
 }
 
@@ -263,42 +267,23 @@ export function statementText(parts: StatementPart[]): string {
 	return parts.map((p) => (typeof p === "string" ? p : `${p.hl}${p.tail ?? ""}`)).join(" ");
 }
 
-/** Frames of the braille spinner, as terminal tools show work in progress. */
-const SPIN_FRAMES = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
-
-/** Dots 1 to 6 of a braille cell: left column top to bottom, then the right column. */
-const BRAILLE_DOTS: Array<[number, number]> = [
-	[2.5, 2.5],
-	[2.5, 7],
-	[2.5, 11.5],
-	[7.5, 2.5],
-	[7.5, 7],
-	[7.5, 11.5],
-];
-
-/** One frame: the raised dots of the braille character, drawn, so every system shows the same crisp cell. */
-function BrailleCell({ char }: { char: string }) {
-	const bits = char.codePointAt(0)! - 0x2800;
-	return (
-		<svg viewBox="0 0 10 14" aria-hidden="true">
-			{BRAILLE_DOTS.map(([x, y], d) => (bits & (1 << d) ? <circle key={d} cx={x} cy={y} r="1.55" /> : null))}
-		</svg>
-	);
-}
+/**
+ * The ten frames of the braille spinner (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏) side by side, 10 x 14 each, as one path: the raised
+ * dots of each braille cell, drawn, so every system shows the same crisp cell.
+ */
+const SPIN_PATH = "M0.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M0.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M5.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M10.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M15.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M15.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M20.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M25.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M25.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M25.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M35.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M35.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M35.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M40.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M45.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M45.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M45.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M50.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M55.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M55.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M60.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M60.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M65.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M70.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M70.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M70.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M75.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M80.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M80.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M80.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M90.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M90.95 7a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M90.95 11.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M95.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0";
 
 /**
  * "In progress" everywhere in the UI (DESIGN.md §2.3): a braille spinner. The frames sit side by side in
- * cells of a fixed width and the strip moves one cell per step. With a title it is announced; without
- * one it is decoration.
+ * one drawing that moves one cell per step behind a window one cell wide; three elements however long
+ * the page. With a title it is announced; without one it is decoration.
  */
 export function Spinner({ title, class: cls }: { title?: string; class?: string }) {
 	return (
 		<span class={`spin${cls ? ` ${cls}` : ""}`} title={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : "true"}>
-			<span class="spin__strip">
-				{SPIN_FRAMES.map((f) => (
-					<BrailleCell key={f} char={f} />
-				))}
-			</span>
+			<svg class="spin__strip" viewBox="0 0 100 14" aria-hidden="true">
+				<path d={SPIN_PATH} />
+			</svg>
 		</span>
 	);
 }

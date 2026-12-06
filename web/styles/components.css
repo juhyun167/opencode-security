@@ -736,8 +736,8 @@
 }
 
 
-/* "In progress": a braille spinner (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏), drawn as dots, in the color of its surroundings. Ten frames in cells of a fixed width;
-   the strip moves one cell per step, 80ms a frame. */
+/* "In progress": a braille spinner (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏), drawn as dots, in the color of its surroundings. The ten frames are
+   one drawing in cells of a fixed width; it moves one cell per step, 80ms a frame, behind a window one cell wide. */
 .spin {
 	display: inline-block;
 	flex: none;
@@ -749,16 +749,11 @@
 	vertical-align: -0.14em;
 }
 .spin__strip {
-	display: flex;
+	display: block;
 	width: 7.2em;
-	height: 100%;
-	animation: spin-frames 0.8s steps(10) infinite;
-}
-.spin__strip svg {
-	flex: 0 0 0.72em;
-	width: 0.72em;
 	height: 1em;
 	fill: currentColor;
+	animation: spin-frames 0.8s steps(10) infinite;
 }
 @keyframes spin-frames {
 	to {

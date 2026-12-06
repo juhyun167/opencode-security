@@ -18,7 +18,7 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 	const e = status.enforcement;
 	const off = e.sandbox === "disabled";
 	return (
-		<div class={`nav__foot${off ? " nav__foot--off" : ""}`} aria-label="Enforcement">
+		<div class={`nav__foot${off ? " nav__foot--off" : e.sandbox === "enforced" ? " nav__foot--on" : ""}`} aria-label="Enforcement">
 			<span class="enforcement">
 				<strong>{off ? "Sandbox not enforced" : e.sandbox === "enforced" ? "Sandbox enforced" : "Sandbox not started"}</strong>
 			</span>

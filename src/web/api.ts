@@ -382,8 +382,15 @@ function componentMap(db: Db, runId: number, intents: Array<{ iid: number; state
 		.prepare("SELECT nc.component_id c, n.id n, n.kind, n.state, nc.role, fa.severity FROM node_components nc JOIN nodes n ON n.id = nc.node_id LEFT JOIN finding_attrs fa ON fa.node_id = n.id WHERE n.run_id = ?")
 		.all(runId) as Array<{ c: number; n: number; kind: string; state: string; role: string; severity: string | null }>;
 	const running = new Set(intents.filter((i) => i.state === "running").map((i) => i.iid));
+	// Each component's links, gathered once (not one pass over every link per component).
+	const byComponent = new Map<number, typeof links>();
+	for (const l of links) {
+		const list = byComponent.get(l.c);
+		if (list) list.push(l);
+		else byComponent.set(l.c, [l]);
+	}
 	const nodes = rows.map((r) => {
-		const mine = links.filter((l) => l.c === r.id);
+		const mine = byComponent.get(r.id) ?? [];
 		const own = mine
 			.filter((l) => l.kind === "finding" && l.state === "reported" && titles.has(l.n))
 			.sort((a, b) => SEVERITY_RANK(a.severity) - SEVERITY_RANK(b.severity) || a.n - b.n)
@@ -459,11 +466,17 @@ function activityCounts(db: Db, runId: number) {
 // ── Activity ──────────────────────────────────────────────────────
 
 /** What a finding card in the conversation shows. */
-function findingBrief(db: Db, id: number) {
-	const row = db
-		.prepare("SELECT n.title, n.state, fa.severity, fa.cwe, fa.verification_status FROM nodes n JOIN finding_attrs fa ON fa.node_id = n.id WHERE n.id = ?")
-		.get(id) as { title: string; state: string; severity: string; cwe: string | null; verification_status: string } | undefined;
-	return row ? { id: num(db, id), title: row.title, state: row.state, severity: row.severity, cwe: row.cwe, verification_status: row.verification_status } : null;
+/** Briefs of the given findings, by internal id; read in chunks, as SQLite limits the number of parameters. */
+function findingBriefs(db: Db, ids: number[]) {
+	const out = new Map<number, { id: number | null; title: string; state: string; severity: string; cwe: string | null; verification_status: string }>();
+	for (let k = 0; k < ids.length; k += 500) {
+		const chunk = ids.slice(k, k + 500);
+		const rows = db
+			.prepare(`SELECT n.id, n.title, n.state, fa.severity, fa.cwe, fa.verification_status FROM nodes n JOIN finding_attrs fa ON fa.node_id = n.id WHERE n.id IN (${chunk.map(() => "?").join(",")})`)
+			.all(...chunk) as Array<{ id: number; title: string; state: string; severity: string; cwe: string | null; verification_status: string }>;
+		for (const r of rows) out.set(r.id, { id: num(db, r.id), title: r.title, state: r.state, severity: r.severity, cwe: r.cwe, verification_status: r.verification_status });
+	}
+	return out;
 }
 
 /** Events the conversation leaves out: intent_outcome repeats the intent_state that follows it. */
@@ -512,6 +525,9 @@ export function activity(db: Db, runId: number, q: ActivityQuery) {
 		more = rows.length > ACTIVITY_PAGE;
 		rows = rows.slice(0, ACTIVITY_PAGE);
 	}
+	// The findings that finding_reported events point to, read in one query.
+	const reportedIds = [...new Set(rows.filter((r) => r.src === "e" && r.kind === "finding_reported" && r.node_id).map((r) => r.node_id as number))];
+	const briefs = findingBriefs(db, reportedIds);
 	const items = rows
 		.map((r) => {
 			const isEvent = r.src === "e";
@@ -532,7 +548,7 @@ export function activity(db: Db, runId: number, q: ActivityQuery) {
 				ended_at: (r.ended_at as string | null) ?? null,
 				duration_ms: (r.duration_ms as number | null) ?? null,
 				node_id: num(db, r.node_id as number | null),
-				finding: isEvent && r.kind === "finding_reported" && r.node_id ? findingBrief(db, r.node_id as number) : null,
+				finding: isEvent && r.kind === "finding_reported" && r.node_id ? (briefs.get(r.node_id as number) ?? null) : null,
 			};
 		})
 		.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.key < b.key ? -1 : 1));

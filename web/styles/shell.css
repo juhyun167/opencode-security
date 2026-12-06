@@ -109,12 +109,16 @@
 	color: var(--text);
 	overflow-wrap: anywhere;
 }
+/* State blocks at the foot of the navigation: rounded, on the tint of what they say (DESIGN.md §2).
+   Green: the sandbox enforces the rules. Red: it does not. Blue: auto mode answers for the user.
+   A sandbox not started yet has no tint. No lines: the tints set the blocks apart. */
 .nav__foot {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-1);
+	margin-top: var(--space-2);
 	padding: var(--space-3);
-	border-top: 1px solid var(--line);
+	border-radius: var(--radius-3);
 	color: var(--muted);
 	font-size: var(--fs-small);
 	line-height: var(--lh-small);
@@ -123,25 +127,19 @@
 	color: var(--text);
 	font-weight: 500;
 }
-/* Under the models the foot continues the same block, without a line above or between. */
-.nav__models + .nav__foot:not(.nav__foot--off) {
-	padding-top: 0;
-	border-top: 0;
+.nav__foot--on {
+	background: var(--tint-green);
+	color: var(--text);
 }
 .nav__foot--off {
-	border-top: 0;
-	border-radius: var(--radius-3);
 	background: var(--tint-red);
 	color: var(--text);
 }
-/* Auto mode (docs/DESIGN.md §36): a block of its own, on blue, like the sandbox's red when it is off. */
 .nav__foot--auto {
-	margin-top: var(--space-2);
-	border-top: 0;
-	border-radius: var(--radius-3);
 	background: var(--tint-blue);
 	color: var(--text);
 }
+.nav__foot--on span,
 .nav__foot--off span,
 .nav__foot--auto span {
 	color: color-mix(in srgb, var(--text) 78%, transparent);

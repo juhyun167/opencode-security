@@ -7,7 +7,7 @@ export type Connection = "connecting" | "live" | "reconnecting" | "disconnected"
 type Listener = () => void;
 
 /** A small store the components read with useStore(); set() notifies them. */
-class Store<T> {
+export class Store<T> {
 	private value: T;
 	private listeners = new Set<Listener>();
 	constructor(value: T) {
@@ -58,6 +58,25 @@ export class HttpError extends Error {
 
 const cache = new Map<string, { etag: string; data: unknown }>();
 
+/**
+ * The new answer with every part that equals the last answer's replaced by that part, so components
+ * that are given an unchanged part (memo, useMemo) are not rendered again.
+ */
+export function share<T>(prev: unknown, next: T): T {
+	if (prev === next || typeof next !== "object" || next === null || typeof prev !== "object" || prev === null) return next;
+	if (Array.isArray(next) !== Array.isArray(prev)) return next;
+	const p = prev as Record<string, unknown>;
+	const n = next as Record<string, unknown>;
+	const keys = Object.keys(n);
+	let same = keys.length === Object.keys(p).length;
+	for (const k of keys) {
+		const v = share(p[k], n[k]);
+		n[k] = v;
+		if (v !== p[k] || !(k in p)) same = false;
+	}
+	return same ? (prev as T) : next;
+}
+
 /** keep: false for addresses asked once (activity cursors), so the cache does not grow with them. */
 export async function getJson<T>(path: string, keep = true): Promise<T> {
 	const hit = cache.get(path);
@@ -72,7 +91,7 @@ export async function getJson<T>(path: string, keep = true): Promise<T> {
 		}
 		throw new HttpError(res.status, message);
 	}
-	const data = (await res.json()) as T;
+	const data = share(hit?.data, (await res.json()) as T);
 	const etag = res.headers.get("ETag");
 	if (etag && keep) cache.set(path, { etag, data });
 	return data;
@@ -102,7 +121,8 @@ export function useResource<T>(path: string | null): Resource<T> {
 		let done = false;
 		const timer = setTimeout(() => !done && slow.set(true), 2000);
 		getJson<T>(path)
-			.then((data) => current.current === path && setState({ path, data, loading: false }))
+			// An unchanged answer keeps the state as it is: nothing renders again.
+			.then((data) => current.current === path && setState((s) => (s.path === path && s.data === data && !s.error && !s.loading ? s : { path, data, loading: false })))
 			.catch((error: HttpError) => current.current === path && setState((s) => ({ path, data: s.path === path ? s.data : undefined, error, loading: false })))
 			.finally(() => {
 				done = true;
@@ -119,6 +139,45 @@ export function useResource<T>(path: string | null): Resource<T> {
 }
 
 // ── the change stream ──────────────────────────────────────────────
+
+/** Change notices closer together than this are taken as one: a busy run writes several a second. */
+const NOTICE_MS = 1000;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let noticePending = false;
+let noticeHidden = false;
+
+/**
+ * Move dataVersion for a change notice: at once, then at most once per NOTICE_MS; while the page is
+ * hidden, once when it is shown again.
+ */
+function notice(): void {
+	if (typeof document !== "undefined" && document.hidden) {
+		if (!noticeHidden) {
+			noticeHidden = true;
+			document.addEventListener(
+				"visibilitychange",
+				() => {
+					noticeHidden = false;
+					notice();
+				},
+				{ once: true },
+			);
+		}
+		return;
+	}
+	if (noticeTimer) {
+		noticePending = true;
+		return;
+	}
+	dataVersion.set(dataVersion.get() + 1);
+	noticeTimer = setTimeout(() => {
+		noticeTimer = undefined;
+		if (noticePending) {
+			noticePending = false;
+			notice();
+		}
+	}, NOTICE_MS);
+}
 
 let controller: AbortController | undefined;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -168,7 +227,7 @@ export function startStream(delay = 1000): void {
 						connection.set("live");
 						lastLive.set(undefined);
 						dataVersion.set(dataVersion.get() + 1);
-					} else if (event === "change") dataVersion.set(dataVersion.get() + 1);
+					} else if (event === "change") notice();
 					else if (event === "bye") {
 						lastLive.set(new Date());
 						endReason.set(data ? ((JSON.parse(data) as { reason?: string }).reason ?? undefined) : undefined);

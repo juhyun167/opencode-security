@@ -268,7 +268,7 @@
 	background: color-mix(in srgb, var(--green) 55%, var(--bg-surface));
 	transform-origin: left;
 	animation: grow 0.7s var(--ease) both;
-	animation-delay: calc(var(--i) * 0.04s);
+	animation-delay: calc(min(var(--i), 12) * 0.04s);
 }
 .tl__bar--running {
 	background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 45%, var(--bg-surface)), var(--accent));
@@ -1034,7 +1034,7 @@ button.attn__row:hover .attn__text {
 	background: color-mix(in srgb, var(--green) 55%, var(--bg-surface));
 	transform-origin: left;
 	animation: grow 0.7s var(--ease) both;
-	animation-delay: calc(var(--i) * 0.04s);
+	animation-delay: calc(min(var(--i), 12) * 0.04s);
 }
 .tl__bar--running {
 	background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 45%, var(--bg-surface)), var(--accent));
@@ -3162,4 +3162,12 @@ a.sk__label:hover .sk__name {
 	overflow-wrap: anywhere;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 8;
+}
+
+/* A long conversation stays light: turns out of view are neither laid out nor painted. Their last
+   height is kept, so the scroll position does not move when they come back into view. */
+.convo > .turn,
+.convo > .runline {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 140px;
 }
