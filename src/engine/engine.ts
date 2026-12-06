@@ -53,6 +53,10 @@ import {
 	getNodeRow,
 	getRun,
 	getRunLanguage,
+	getRunSettings,
+	type RunSettings,
+	setRunLanguage,
+	setRunSettings,
 	heldIntents,
 	holdIntent,
 	intentCounts,
@@ -139,6 +143,10 @@ export interface EngineHost {
 	 * cannot make one; requests then wait for the user.
 	 */
 	complete?(system: string, user: string, runId: number): Promise<string>;
+	/** Read opencode-security.json again, before a run is resumed (also by auto mode) or continued. */
+	reloadConfig?(): void;
+	/** Whether the sandbox can start on this machine; a reason when it cannot. */
+	probeSandbox?(): Promise<string | undefined>;
 	log?(message: string): void;
 }
 
@@ -160,6 +168,11 @@ export const MAX_FAILED_ROUNDS = 3;
 export const ROUND_ENDING_MS = 60_000;
 const REFUSAL_ATTENTION_THRESHOLD = 5;
 export const SANDBOX_SETTING_OFF = 'turned off by the setting "sandbox": false in opencode-security.json';
+
+/** What a worker is launched with: its model and thinking level (see WorkerSession.launch). */
+function launchOf(model: ModelRef | undefined): string {
+	return model ? `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}` : "the default model";
+}
 
 function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
@@ -300,6 +313,7 @@ export class Engine {
 		const fixed = this.config.outputLanguage !== "auto";
 		const run = createRun(db, { request: input.request, sessionId: input.frontSessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(input.request), fixed }, auto: input.auto ?? this.autoNext ?? this.config.autoMode });
 		this.autoReset();
+		setRunSettings(db, run.id, this.runSettings());
 		setEnforcement(db, run.id, {
 			sandbox: input.sandbox.enforced ? "enforced" : "disabled",
 			...(input.sandbox.enforced ? {} : { reason: input.sandbox.reason }),
@@ -707,15 +721,22 @@ export class Engine {
 		mkdirSync(artifactDir, { recursive: true });
 		const sidecar = (sessionId: string) =>
 			this.host.startSidecar({ sessionId, runId: run.id, actor: "worker", intentId: intent.id, db: dbPathOf(this.cwd), cwd: this.cwd, artifactDir, sandbox });
-		// An intent held by a pause continues in its worker's session when that session exists.
+		// An intent held by a pause continues in its worker's session when that session exists, and when the
+		// worker was launched as one would be now: an opencode session keeps its model, so a worker launched
+		// before opencode-security.json changed it is replaced by a new one, which reads what was recorded.
 		const hold = intent.body.hold as { mode?: string; failure?: unknown } | undefined;
 		const previous = hold ? intentSession(db, intent.id) : undefined;
-		if (hold?.mode === "session" && previous) {
+		const model = await this.plannerModel(run, "worker");
+		const launch = launchOf(model);
+		const launchedWith = intent.body.subagent?.launch as string | undefined;
+		if (hold?.mode === "session" && previous && launchedWith && launchedWith !== launch)
+			this.log(`${nodeLabel(intent)} was launched with ${launchedWith} and the settings now name ${launch}: a new worker takes it over`);
+		if (hold?.mode === "session" && previous && (!launchedWith || launchedWith === launch)) {
 			try {
 				reopenBinding(db, previous);
 				const failure = await sidecar(previous);
 				if (failure) this.log(`sandbox host of ${nodeLabel(intent)}: ${failure}`);
-				continueHeldIntent(db, intent.id, { runId: previous }, "session");
+				continueHeldIntent(db, intent.id, { runId: previous, ...(launchedWith ? { launch: launchedWith } : {}) }, "session");
 				this.armWorkerTimeout(intent.id, previous);
 				await this.host.prompt(previous, continueWorkerMessage(nodeLabel(intent), !!hold.failure));
 				return true;
@@ -732,13 +753,12 @@ export class Engine {
 		const task = workerTask({ runId: run.id, intentId: intent.seq, title: intent.title, objective: intent.body.objective, doneWhen: intent.body.done_when, method: intent.body.method, goals, language: getRunLanguage(db, run.id)?.name });
 		let sessionId: string | undefined;
 		try {
-			const model = await this.plannerModel(run, "worker");
 			sessionId = await this.host.createSession({ role: "worker", title: `security review #${run.id} · intent #${intent.seq} ${truncate(intent.title, 60)}`, ...(model ? { model } : {}) });
 			bindSession(db, { sessionId, runId: run.id, role: "worker", intentId: intent.id, ...(model ? { model: `${model.providerID}/${model.id}` } : {}) });
 			const failure = await sidecar(sessionId);
 			if (failure) this.log(`sandbox host of ${nodeLabel(intent)}: ${failure}`);
-			if (getNodeRow(db, intent.id)?.body.hold) continueHeldIntent(db, intent.id, { runId: sessionId }, "restart");
-			else setIntentSession(db, intent.id, { runId: sessionId });
+			if (getNodeRow(db, intent.id)?.body.hold) continueHeldIntent(db, intent.id, { runId: sessionId, launch }, "restart");
+			else setIntentSession(db, intent.id, { runId: sessionId, launch });
 			this.armWorkerTimeout(intent.id, sessionId);
 			await this.host.prompt(sessionId, hold ? `${task}\n\n${RESTART_NOTE}` : task);
 			return true;
@@ -850,6 +870,13 @@ export class Engine {
 		const name = nodeLabel(node);
 		if (intentCounts(db, run.id).running >= this.config.maxWorkers)
 			throw new ReviewError(`all ${this.config.maxWorkers} worker slots are busy; resume it in a later round, or stop an intent first`);
+		// A resumed session keeps its model: one launched before opencode-security.json changed it would go on without the change.
+		const launchedWith = node.body.subagent?.launch as string | undefined;
+		const launch = launchOf(await this.plannerModel(run, "worker"));
+		if (launchedWith && launchedWith !== launch)
+			throw new ReviewError(
+				`${name}'s worker was launched with ${launchedWith}, and the settings now name ${launch} (opencode-security.json changed); a resumed session keeps its model. Create a new intent with parent_ids ["${name}"] instead; it can read this intent's artifact directory.`,
+			);
 		const text = `[opencode-security planner] Continue ${name} in this session. ${message}
 First record anything you already learned with security_record_facts, then continue until done_when, and finish with security_complete_intent.`;
 		try {
@@ -865,7 +892,7 @@ First record anything you already learned with security_record_facts, then conti
 				artifactDir: this.artifactDir(node),
 				sandbox: getEnforcement(db, run.id)?.sandbox === "disabled" ? "disabled" : "enforced",
 			});
-			markIntentResumed(db, intentId, { runId: previous }, message);
+			markIntentResumed(db, intentId, { runId: previous, ...(launchedWith ? { launch: launchedWith } : {}) }, message);
 			this.armWorkerTimeout(intentId, previous);
 			await this.host.prompt(previous, text);
 		} catch (error) {
@@ -960,6 +987,9 @@ First record anything you already learned with security_record_facts, then conti
 		if (!live) throw new ReviewError('there is no paused or live run to resume. "/security-review continue <message>" reopens a run that has ended.');
 		if (frontSessionId && frontSession(db, live.id) !== frontSessionId) bindSession(db, { sessionId: frontSessionId, runId: live.id, role: "front" });
 		const wasPaused = isPaused(live);
+		// What the user changed in opencode-security.json while the run was paused applies from now on.
+		this.host.reloadConfig?.();
+		const changes = await this.applySettings(live);
 		let held: NodeRow[];
 		this.resuming = true;
 		try {
@@ -998,10 +1028,12 @@ First record anything you already learned with security_record_facts, then conti
 			}
 			this.trigger({
 				force: true,
-				notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${direction}`,
+				notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again"}.${lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan them: ${lines.join("; ")}.` : ""}${
+					changes.length ? ` opencode-security.json was changed meanwhile: ${changes.join("; ")}.` : ""
+				}${direction}`,
 			});
 		}
-		return `run #${live.id} resumed.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}${kept}`;
+		return `run #${live.id} resumed.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}${changes.length ? ` Changed settings applied: ${changes.join("; ")}.` : ""}${kept}`;
 	}
 
 	/**
@@ -1063,13 +1095,18 @@ First record anything you already learned with security_record_facts, then conti
 		const target = runId !== undefined ? getRun(db, runId) : latestEndedRun(db);
 		if (!target) throw new ReviewError("there is no run to continue. Start one with /security-review <request>.");
 		if (target.status === "completed" && !message) throw new ReviewError(`run #${target.id} is completed: say what to do next, as in /security-review continue <message>.`);
+		this.host.reloadConfig?.();
+		const changes = await this.applySettings(target);
 		const { status } = continueRun(db, target.id, { message, sessionId: frontSessionId });
 		bindSession(db, { sessionId: frontSessionId, runId: target.id, role: "front" });
 		const run = getRun(db, target.id)!;
 		await this.enter(run);
 		if (status === "active") {
 			this.firstRound = true;
-			this.trigger({ notice: "The user continued this run after it was stopped. Intents the stop cancelled are not restarted: dispatch again what is still needed.", force: true });
+			this.trigger({
+				notice: `The user continued this run after it was stopped. Intents the stop cancelled are not restarted: dispatch again what is still needed.${changes.length ? ` opencode-security.json was changed meanwhile: ${changes.join("; ")}.` : ""}`,
+				force: true,
+			});
 		}
 		return {
 			run,
@@ -1136,6 +1173,62 @@ First record anything you already learned with security_record_facts, then conti
 			this.host.releaseFront?.(front);
 		}
 		return shown;
+	}
+
+	// ── settings changed while paused (docs/DESIGN.md §31) ────────
+
+	/** The settings a run takes from opencode-security.json and keeps as its own (see RunSettings). */
+	private runSettings(): RunSettings {
+		return { autoMode: this.config.autoMode, sandbox: this.config.sandbox, outputLanguage: this.config.outputLanguage };
+	}
+
+	/**
+	 * Apply to a run that is resumed or continued what opencode-security.json changed since the run last
+	 * took it: sandbox, autoMode, outputLanguage. What the user switched for the run alone
+	 * (/security-review auto on|off) stays while the file does not change. The other settings are read
+	 * where they are used and apply by themselves (a paused worker launched with another model is
+	 * replaced, see spawnWorker). Returns what changed, for the planner. Throws, leaving the run as it
+	 * was, when the file turns the sandbox on and it cannot start.
+	 */
+	private async applySettings(run: RunRow): Promise<string[]> {
+		const db = this.db;
+		const config = this.config;
+		const enforcement = getEnforcement(db, run.id);
+		const language = getRunLanguage(db, run.id);
+		// A run made before runs kept their settings: what its record shows.
+		const taken = getRunSettings(db, run.id) ?? {
+			autoMode: !!run.auto_mode,
+			sandbox: !(enforcement?.sandbox === "disabled" && enforcement.reason === SANDBOX_SETTING_OFF),
+			outputLanguage: language?.fixed ? language.name : "auto",
+		};
+		const changes: string[] = [];
+		if (config.sandbox !== taken.sandbox) {
+			const disabled = enforcement?.sandbox === "disabled";
+			if (!config.sandbox && !disabled) {
+				setEnforcement(db, run.id, { sandbox: "disabled", reason: SANDBOX_SETTING_OFF, ...(enforcement?.upstream ? { upstream: enforcement.upstream } : {}) });
+				changes.push('the sandbox is now OFF ("sandbox": false): shell commands and the browser are not restricted by the approved rules, so keep to them yourself');
+			} else if (config.sandbox && disabled) {
+				const failure = this.host.probeSandbox ? await this.host.probeSandbox() : "this process cannot start it";
+				if (failure) throw new ReviewError(`run #${run.id} was not resumed: opencode-security.json turns the sandbox on, but it cannot start (${failure}). Fix that, or set "sandbox": false again.`);
+				setEnforcement(db, run.id, { sandbox: "enforced", ...(enforcement?.upstream ? { upstream: enforcement.upstream } : {}) });
+				changes.push("the sandbox is now ON: shell commands and the browser are restricted by the approved rules");
+			}
+		}
+		if (config.autoMode !== taken.autoMode && setRunAuto(db, run.id, config.autoMode)) {
+			this.autoReset();
+			if (!config.autoMode) this.autoStop();
+			changes.push(config.autoMode ? "auto mode is now on: the user may be away" : "auto mode is now off: the user answers requests themselves");
+		}
+		if (config.outputLanguage !== taken.outputLanguage) {
+			const next = config.outputLanguage === "auto" ? (language ? { name: language.name, fixed: false } : undefined) : { name: config.outputLanguage, fixed: true };
+			if (next) {
+				setRunLanguage(db, run.id, next);
+				if (next.name !== language?.name) changes.push(`records and reports are written in ${next.name} from now on`);
+			}
+		}
+		setRunSettings(db, run.id, this.runSettings());
+		if (changes.length) addEvent(db, run.id, "settings_changed", "user", `opencode-security.json changed: ${changes.join("; ")}`);
+		return changes;
 	}
 
 	// ── auto mode (docs/DESIGN.md §36) ────────────────────────────

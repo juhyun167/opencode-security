@@ -291,7 +291,7 @@ export function deleteRun(db: Db, runId: number): DeletedRun {
 			"UPDATE components SET last_run_id = (SELECT MAX(run_id) FROM run_components rc WHERE rc.component_id = components.id AND rc.run_id <> ?) WHERE last_run_id = ?",
 		).run(runId, runId);
 		db.prepare("DELETE FROM runs WHERE id = ?").run(runId);
-		db.prepare("DELETE FROM meta WHERE key = ?").run(`run_language:${runId}`);
+		db.prepare("DELETE FROM meta WHERE key IN (?, ?)").run(`run_language:${runId}`, `run_settings:${runId}`);
 		db.prepare("DELETE FROM meta WHERE key = ?").run(selectedKey(runId));
 		return { ...preview, components: removable.length };
 	});

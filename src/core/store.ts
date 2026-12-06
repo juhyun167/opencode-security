@@ -549,6 +549,32 @@ export function setRunLanguage(db: Db, runId: number, language: RunLanguage): vo
 	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`run_language:${runId}`, JSON.stringify(language));
 }
 
+/**
+ * The opencode-security.json values a run last took (autoMode, sandbox, outputLanguage). On resume or
+ * continue a setting the file changed since then is applied to the run; one the user changed for the
+ * run alone (/security-review auto on|off) is kept while the file does not change.
+ */
+export interface RunSettings {
+	autoMode: boolean;
+	sandbox: boolean;
+	outputLanguage: string;
+}
+
+export function getRunSettings(db: Db, runId: number): RunSettings | undefined {
+	const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(`run_settings:${runId}`) as { value: string } | undefined;
+	if (!row) return undefined;
+	try {
+		const v = JSON.parse(row.value) as RunSettings;
+		return typeof v?.autoMode === "boolean" && typeof v.sandbox === "boolean" && typeof v.outputLanguage === "string" ? v : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function setRunSettings(db: Db, runId: number, settings: RunSettings): void {
+	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`run_settings:${runId}`, JSON.stringify(settings));
+}
+
 /** Switch the run's auto mode (docs/DESIGN.md §36). Returns false when it was already so. */
 export function setRunAuto(db: Db, runId: number, on: boolean, actor = "user"): boolean {
 	return transaction(db, () => {
@@ -1033,6 +1059,11 @@ export function claimNextQueued(db: Db, runId: number): NodeRow | undefined {
  */
 export interface WorkerSession {
 	runId: string;
+	/**
+	 * What the worker was launched with (its model and thinking level). A paused worker launched
+	 * otherwise is not continued in its session on resume: an opencode session keeps its model.
+	 */
+	launch?: string;
 }
 
 export function setIntentSession(db: Db, intentId: number, worker: WorkerSession): void {

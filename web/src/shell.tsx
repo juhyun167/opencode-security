@@ -30,6 +30,20 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 	);
 }
 
+/**
+ * Auto mode (docs/DESIGN.md §36), said like the sandbox's state: what is on, then what it does. Shown
+ * only while it is on for a run that has not ended.
+ */
+function AutoMode({ status }: { status: RunStatus | undefined }) {
+	if (!status?.run.auto || status.run.ended_at) return null;
+	return (
+		<div class="nav__foot nav__foot--auto" aria-label="Auto mode" title={"A request nobody answers in time is answered by a reviewer that goes by what you wrote.\n/security-review auto off switches it off."}>
+			<strong>Auto mode on</strong>
+			<span>Unanswered requests are answered for you</span>
+		</div>
+	);
+}
+
 /** A model as the navigation shows it: its id; the provider is in the title. */
 function modelName(model: string): string {
 	return model.slice(model.indexOf("/") + 1);
@@ -284,6 +298,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					{ticking && <NotifyOffer permission={permission} ask={askPermission} />}
 					<Models status={status} />
 					<Enforcement status={status} />
+					<AutoMode status={status} />
 				</div>
 			</nav>
 			<div class="main">
@@ -314,11 +329,6 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 								onChange={(v) => navigate(href({ view: route.view, run: Number(v) }, undefined))}
 							/>
 							{run && <span class="topbar__elapsed small num">{runTime(run, now)}</span>}
-							{run?.auto && !run.ended_at && (
-								<span class="topbar__auto small" title="Auto mode: requests you do not answer in time are answered by a reviewer model that goes by what you wrote. Its decisions are listed in the run's report.">
-									Auto
-								</span>
-							)}
 						</div>
 					)}
 					<span class={runs.length ? undefined : "topbar__push"}>

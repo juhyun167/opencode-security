@@ -134,6 +134,18 @@
 	background: var(--tint-red);
 	color: var(--text);
 }
+/* Auto mode (docs/DESIGN.md §36): a block of its own, on blue, like the sandbox's red when it is off. */
+.nav__foot--auto {
+	margin-top: var(--space-2);
+	border-top: 0;
+	border-radius: var(--radius-3);
+	background: var(--tint-blue);
+	color: var(--text);
+}
+.nav__foot--off span,
+.nav__foot--auto span {
+	color: color-mix(in srgb, var(--text) 78%, transparent);
+}
 .enforcement {
 	display: flex;
 	align-items: center;
@@ -178,14 +190,6 @@
 }
 .topbar__elapsed {
 	color: var(--muted);
-}
-/* Auto mode (docs/DESIGN.md §36): requests nobody answers in time are answered automatically. */
-.topbar__auto {
-	padding: 0 6px;
-	border-radius: 4px;
-	color: var(--accent);
-	background: var(--tint-accent);
-	cursor: help;
 }
 .topbar .topbar__menu {
 	display: none;

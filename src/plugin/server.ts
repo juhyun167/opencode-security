@@ -161,8 +161,21 @@ export default Plugin.define({
 
 		// ── sandbox hosts ─────────────────────────────────────────────
 		const hosts = new Map<string, ChildProcess>();
+		/** The settings each host was started with: a host whose settings changed is started again (resume after a pause). */
+		const hostInputs = new Map<string, string>();
+		const inputsOf = (binding: SidecarBinding) =>
+			JSON.stringify([
+				binding.sandbox,
+				browserState().available,
+				config.browserCommandTimeoutSeconds,
+				config.browserIdleTimeoutSeconds,
+				resolveUpstream(process.env, config.upstreamProxy).upstream ?? null,
+				config.sandboxBwrapPath ?? null,
+				config.targetCaCerts,
+			]);
 		const spawnHost = (binding: SidecarBinding, socket: string): Promise<string | undefined> =>
 			new Promise((resolve) => {
+				hostInputs.set(binding.sessionId, inputsOf(binding));
 				const file = join(controlDir(cwd), "hosts", `${binding.sessionId}.json`);
 				mkdirSync(dirname(file), { recursive: true });
 				const up = resolveUpstream(process.env, config.upstreamProxy);
@@ -209,6 +222,7 @@ export default Plugin.define({
 		const stopHost = (sessionId: string) => {
 			const child = hosts.get(sessionId);
 			hosts.delete(sessionId);
+			hostInputs.delete(sessionId);
 			try {
 				child?.kill("SIGTERM");
 			} catch {
@@ -268,6 +282,20 @@ export default Plugin.define({
 			},
 			startSidecar: async (binding) => {
 				const socket = socketPath(cwd, binding.sessionId);
+				// The front session's host lives as long as the run: when opencode-security.json changed what it
+				// was started with (the sandbox, the proxy, the browser), it starts again with the new settings.
+				if (hosts.has(binding.sessionId) && hostInputs.get(binding.sessionId) !== inputsOf(binding)) {
+					log(`sandbox host of ${binding.sessionId}: the settings changed, so it starts again`);
+					// The old host removes its socket when it ends: the new one listens only after that.
+					const old = hosts.get(binding.sessionId)!;
+					const ended = new Promise<void>((resolve) => {
+						if (old.exitCode !== null || old.signalCode !== null) return resolve();
+						old.once("exit", () => resolve());
+						setTimeout(resolve, 5000).unref?.();
+					});
+					stopHost(binding.sessionId);
+					await ended;
+				}
 				if (binding.sandbox === "disabled") {
 					// No sandbox, by the user's decision: commands run directly. The host only serves a worker's browser.
 					removeBinding(cwd, binding.sessionId);
@@ -287,6 +315,12 @@ export default Plugin.define({
 			stopSidecar: stopHost,
 			releaseFront: release,
 			userLogin: (req) => runLogin(req),
+			reloadConfig: () => {
+				const loaded = loadConfigFor(cwd);
+				config = loaded.config;
+				for (const w of loaded.warnings) log(w);
+			},
+			probeSandbox: () => probeSandbox(),
 			// Auto mode's reviewer (docs/DESIGN.md §36): autoModeModel, else the front session's model.
 			complete: async (system, user, runId) => {
 				const front = frontSession(database(), runId);

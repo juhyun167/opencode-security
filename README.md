@@ -183,6 +183,12 @@ opencode-security 자신의 질문(중지, 삭제, 로그인 창이 열린 동�
 
 설정 파일은 `~/.config/opencode/opencode-security.json`, `<프로젝트>/.opencode/opencode-security.json`, 환경 변수 `OPENCODE_SECURITY_CONFIG`로 지정한 파일의 순서로 읽으며, 나중에 읽은 값이 우선합니다.
 
+설정은 명령을 실행할 때마다 다시 읽으며, run을 재개하거나 다시 열 때(auto mode의 자동 재개 포함)도 다시 읽습니다. 그래서 run을 일시 정지하고 설정 파일을 고친 뒤 재개하면 바뀐 값이 적용됩니다.
+
+- **worker:** 재개한 뒤 시작하는 worker는 새 설정을 따릅니다. 일시 정지된 worker가 다른 모델이나 thinking 수준으로 시작되었다면, 원래 세션에서 이어 가지 않고 새 worker가 지금까지의 기록을 읽어 이어받습니다. opencode 세션은 처음 정한 모델을 바꾸지 않기 때문입니다.
+- **run 자체의 설정:** `autoMode`, `sandbox`, `outputLanguage`는 run이 마지막으로 읽은 뒤에 파일에서 값이 바뀐 경우에만 run에 적용합니다. 따라서 `/security-review auto on|off`로 run에만 바꾼 값은 파일이 바뀌지 않는 한 유지됩니다.
+- **샌드박스:** 파일이 샌드박스를 켰는데 샌드박스를 시작할 수 없으면 run은 일시 정지 상태로 남습니다. 프록시, bubblewrap, CA 인증서, 브라우저 설정이 바뀌면 front 세션의 샌드박스 호스트도 새 설정으로 다시 시작합니다.
+
 | 항목 | 기본값 | 설명 |
 |---|---|---|
 | `plannerModel`, `workerModel` | front 세션의 모델 | `"공급자/모델"` 또는 `"공급자/모델#variant"` 형식입니다. |
