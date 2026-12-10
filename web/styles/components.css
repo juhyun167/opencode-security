@@ -760,3 +760,28 @@
 		transform: translateX(-7.2em);
 	}
 }
+
+/* Hint on hover (hint.tsx): the page's own small card instead of the browser's title tooltip. */
+.hint {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 70;
+	max-width: min(340px, calc(100vw - 2 * var(--space-2)));
+	padding: 6px var(--space-3);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-3);
+	background: var(--bg-raised);
+	box-shadow: var(--shadow-float);
+	color: var(--text);
+	font-family: var(--font-sans);
+	font-size: var(--fs-small);
+	font-weight: 400;
+	line-height: var(--lh-small);
+	letter-spacing: 0.15px;
+	text-align: left;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+	animation: tip-in var(--fast) var(--ease);
+}

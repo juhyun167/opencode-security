@@ -127,15 +127,15 @@ function Mark({ i }: { i: Info }) {
 	const n = i.node;
 	if (n.findings.length) {
 		const s = n.findings[0]!.severity;
-		return <span class={`cmark cmark--sev sevfill--${s}`} title={`${SEVERITY_NAME[s]} finding here`} />;
+		return <span class={`cmark cmark--sev sevfill--${s}`} role="img" aria-label={`${SEVERITY_NAME[s]} finding here`} data-tip={`${SEVERITY_NAME[s]} finding here`} />;
 	}
 	if (i.below.length) {
 		const s = i.below[0]!.severity;
-		return <span class={`cmark cmark--below cbelow--${s}`} title={`${SEVERITY_NAME[s]} finding further down`} />;
+		return <span class={`cmark cmark--below cbelow--${s}`} role="img" aria-label={`${SEVERITY_NAME[s]} finding further down`} data-tip={`${SEVERITY_NAME[s]} finding further down`} />;
 	}
 	if (n.active) return <Spinner class="cmark cmark--live" title="Being worked on now" />;
-	if (n.examined) return <span class="cmark cmark--seen" title="Examined, nothing found" />;
-	return <span class="cmark cmark--none" title="Not examined yet" />;
+	if (n.examined) return <span class="cmark cmark--seen" role="img" aria-label="Examined, nothing found" data-tip="Examined, nothing found" />;
+	return <span class="cmark cmark--none" role="img" aria-label="Not examined yet" data-tip="Not examined yet" />;
 }
 
 function Name({ n }: { n: MapNode }) {
@@ -143,14 +143,14 @@ function Name({ n }: { n: MapNode }) {
 		const m = /^([A-Z]+)\s+(.*)$/.exec(n.name);
 		if (m)
 			return (
-				<span class="cname mono" title={n.name}>
+				<span class="cname mono" data-tip={n.name} data-tip-clip>
 					<span class="cname__method">{m[1]}</span>
 					{m[2]}
 				</span>
 			);
 	}
 	return (
-		<span class="cname mono" title={n.name}>
+		<span class="cname mono" data-tip={n.name} data-tip-clip>
 			{n.name}
 			{n.kind === "code.function" && <span class="cname__paren">()</span>}
 		</span>
@@ -175,7 +175,7 @@ function Worker({ n, running }: { n: MapNode; running: Set<number> }) {
 	const shown = live[0] ?? n.intents[n.intents.length - 1]!;
 	const more = n.intents.length - 1;
 	return (
-		<span class={`cwho num${live.length ? " cwho--live" : ""}`} title={`Worked on by ${n.intents.map((i) => `#${i}`).join(", ")}${live.length ? "; running now" : ""}`}>
+		<span class={`cwho num${live.length ? " cwho--live" : ""}`} data-tip={`Worked on by ${n.intents.map((i) => `#${i}`).join(", ")}${live.length ? "; running now" : ""}`}>
 			{live.length > 0 && <Spinner />}#{shown}
 			{more > 0 && <small> +{more}</small>}
 		</span>
@@ -190,7 +190,7 @@ function Count({ i }: { i: Info }) {
 		if (f)
 			return (
 				<span class="ccount">
-					<a class="ccount__link num" href={href({ view: "findings", id: f.id })} onClick={(e) => (e.stopPropagation(), onLink(e))} title={f.title}>
+					<a class="ccount__link num" href={href({ view: "findings", id: f.id })} onClick={(e) => (e.stopPropagation(), onLink(e))} data-tip={f.title}>
 						#{f.id}
 					</a>
 					{rest.length > 0 && <small class="num">+{rest.length}</small>}
@@ -200,7 +200,7 @@ function Count({ i }: { i: Info }) {
 	const per = new Map<Severity, number>();
 	for (const f of i.below) per.set(f.severity, (per.get(f.severity) ?? 0) + 1);
 	return (
-		<span class="ccount" title={`${plural(i.below.length, "finding")} here and below`}>
+		<span class="ccount" data-tip={`${plural(i.below.length, "finding")} here and below`}>
 			{SEVERITIES.filter((s) => per.has(s)).map((s) => (
 				<span key={s} class="ccount__sev">
 					<span class={`sq sevfill--${s}`} aria-hidden="true" />
@@ -261,7 +261,7 @@ function Detail(props: { i: Info; o: Overview; nodes: Map<number, MapNode>; onWo
 						<dt>Worked on by</dt>
 						<dd>
 							{n.intents.map((id) => (
-								<button key={id} type="button" class="cdlink" onClick={() => onWorker(id)} title="Show its activity">
+								<button key={id} type="button" class="cdlink" onClick={() => onWorker(id)} data-tip="Show its activity">
 									<span class="num cdim">#{id}</span>
 									<span class="cdlink__text">{titles.get(id) ?? ""}</span>
 								</button>
@@ -489,7 +489,7 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 											setOpen(undefined);
 										}}
 									>
-										{worst && <span class={`sq sevfill--${worst}`} title={`Worst finding: ${SEVERITY_NAME[worst]}`} />}
+										{worst && <span class={`sq sevfill--${worst}`} role="img" aria-label={`Worst finding: ${SEVERITY_NAME[worst]}`} data-tip={`Worst finding: ${SEVERITY_NAME[worst]}`} />}
 										{categoryName(c)}
 										<span class="chip__n num">{stats.get(c)!.count}</span>
 									</button>

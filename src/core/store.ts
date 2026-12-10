@@ -11,6 +11,7 @@ import {
 	parseComponent,
 } from "./components.ts";
 import { type Db, nowIso, parseJson, transaction } from "./db.ts";
+import { getStoredLabels } from "./labels.ts";
 import { languageName } from "./language.ts";
 import { decideHttp, decideNet, type Policy, storedPolicy } from "../policy/policy.ts";
 import { checkCwe } from "../report/cwe.ts";
@@ -1188,6 +1189,8 @@ export interface FactInput {
 	contradicts?: number[];
 	/** Findings this fact shows to hold. */
 	confirms?: number[];
+	/** Changes this fact shows a finding needs: proposed to the planner, made at once in the worker's own finding. */
+	revises?: Array<FindingChanges & { finding: number }>;
 	/** Set by the worker tool when the text was recorded despite language problems (src/mcp/tools.ts). */
 	language_issues?: string[];
 }
@@ -1203,7 +1206,7 @@ export interface Dispute {
 }
 
 export interface Amendment {
-	field: "severity" | "verification";
+	field: "severity" | "verification" | "title" | "category" | "cwe" | "affected_components" | "description" | "impact" | "evidence" | "verification_summary" | "remediation";
 	from: string;
 	to: string;
 	reason: string;
@@ -1220,6 +1223,168 @@ export function openDisputes(node: NodeRow): Dispute[] {
 function closeDisputes(node: NodeRow, status: Dispute["status"], reason: string): Dispute[] {
 	const at = nowIso();
 	return ((node.body.disputes ?? []) as Dispute[]).map((d) => (d.status === "open" ? { ...d, status, reason, resolved_at: at } : d));
+}
+
+// ── proposed changes of findings (docs/DESIGN.md §27) ─────────────
+
+/** The fields of a finding a later fact may propose to change, and the planner may change with security_judge_record. */
+export const REVISABLE_FIELDS = ["title", "severity", "category", "cwe", "affected_component_ids", "description", "impact", "evidence", "verification_summary", "remediation"] as const;
+const TEXT_FIELDS = ["title", "description", "impact", "evidence", "verification_summary", "remediation"] as const;
+
+export interface FindingChanges {
+	title?: string;
+	severity?: Severity;
+	category?: string;
+	/** null or "" removes the CWE. */
+	cwe?: string | null;
+	affected_component_ids?: number[];
+	description?: string;
+	impact?: string;
+	evidence?: string;
+	verification_summary?: string;
+	remediation?: string;
+}
+
+/** Changes of a finding that a fact proposes, until the planner decides on them. */
+export interface Revision {
+	fact_id: number;
+	changes: FindingChanges;
+	status: "open" | "accepted" | "rejected";
+	at: string;
+	resolved_at?: string;
+	reason?: string;
+}
+
+/** Proposed changes of a finding that the planner has not decided on yet. */
+export function openRevisions(node: NodeRow): Revision[] {
+	return ((node.body.revisions ?? []) as Revision[]).filter((r) => r.status === "open");
+}
+
+/** Close the open proposals: those of the accepted facts are accepted, the others rejected. */
+function closeRevisions(node: NodeRow, reason: string, accepted: number[] = []): Revision[] {
+	const at = nowIso();
+	return ((node.body.revisions ?? []) as Revision[]).map((r) => (r.status === "open" ? { ...r, status: accepted.includes(r.fact_id) ? "accepted" : "rejected", reason, resolved_at: at } : r));
+}
+
+/** Reported findings of the run with proposed changes not decided yet, oldest first. */
+export function listOpenRevisions(db: Db, runId: number): Array<{ target: NodeRow; revisions: Revision[] }> {
+	const ids = (db.prepare("SELECT id FROM nodes WHERE run_id = ? AND kind = 'finding' AND state = 'reported' AND json_extract(body, '$.revisions') IS NOT NULL ORDER BY id").all(runId) as Row[]).map((r) => r.id as number);
+	return ids
+		.map((id) => getNodeRow(db, id)!)
+		.map((target) => ({ target, revisions: openRevisions(target) }))
+		.filter((r) => r.revisions.length > 0);
+}
+
+type FindingValues = Required<Omit<FindingChanges, "cwe">> & { cwe: string | null };
+
+/** A finding's values of the fields a change can touch. */
+function findingValues(db: Db, finding: NodeRow): FindingValues {
+	const attrs = db.prepare("SELECT severity, category, cwe FROM finding_attrs WHERE node_id = ?").get(finding.id) as Row;
+	const components = (db.prepare("SELECT component_id FROM node_components WHERE node_id = ? AND role = 'affected' ORDER BY component_id").all(finding.id) as Row[]).map((r) => r.component_id as number);
+	const b = finding.body;
+	const str = (v: unknown) => (typeof v === "string" ? v : "");
+	return {
+		title: finding.title,
+		severity: attrs.severity,
+		category: attrs.category,
+		cwe: attrs.cwe ?? null,
+		affected_component_ids: components,
+		description: str(b.description),
+		impact: str(b.impact),
+		evidence: str(b.evidence),
+		verification_summary: str(b.verification?.summary),
+		remediation: str(b.remediation),
+	};
+}
+
+/**
+ * Check changes of a finding by the rules of security_report_finding. Fields that already hold the value are
+ * left out. Returns the changes to make and warnings about the category or CWE.
+ */
+function checkChanges(db: Db, finding: NodeRow, input: FindingChanges, field: string): { changes: FindingChanges; warnings: string[] } {
+	if (!REVISABLE_FIELDS.some((k) => input[k] !== undefined)) fail(`${field} names no change; give at least one of ${REVISABLE_FIELDS.join(", ")}`);
+	const now = findingValues(db, finding);
+	const out: FindingChanges = {};
+	for (const k of TEXT_FIELDS)
+		if (input[k] !== undefined) {
+			const v = nonEmpty(input[k], `${field}.${k}`);
+			if (v !== now[k]) out[k] = v;
+		}
+	if (input.severity !== undefined) {
+		if (!SEVERITIES.includes(input.severity)) fail(`${field}.severity must be one of ${SEVERITIES.join(", ")}`);
+		if (input.severity !== now.severity) out.severity = input.severity;
+	}
+	if (input.category !== undefined) {
+		const category = findingCategory(input.category);
+		if (category !== now.category) out.category = category;
+	}
+	if (input.cwe !== undefined) {
+		const cwe = findingCwe(input.cwe);
+		if (cwe !== now.cwe) out.cwe = cwe;
+	}
+	if (input.affected_component_ids !== undefined) {
+		const ids = unique(input.affected_component_ids).sort((a, b) => a - b);
+		if (!ids.length) fail(`${field}.affected_component_ids needs at least one component`);
+		for (const c of ids) if (!db.prepare("SELECT 1 FROM components WHERE id = ?").get(c)) fail(`component #${c} does not exist; register it with security_upsert_components first`);
+		if (ids.length !== now.affected_component_ids.length || ids.some((c, i) => c !== now.affected_component_ids[i])) out.affected_component_ids = ids;
+	}
+	const warnings =
+		out.category !== undefined || out.cwe !== undefined ? cweWarnings(out.category ?? now.category, out.cwe !== undefined ? out.cwe : now.cwe, out.cwe !== undefined) : [];
+	return { changes: out, warnings };
+}
+
+/**
+ * Make checked changes. Each is kept in amendments with the value before it; the reports show only the
+ * values now.
+ */
+function applyChanges(db: Db, finding: NodeRow, changes: FindingChanges, meta: { reason: string; evidence_ids: number[]; by: string }): Amendment[] {
+	const now = findingValues(db, finding);
+	const at = nowIso();
+	const shown = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "none" : String(v));
+	const made: Amendment[] = REVISABLE_FIELDS.filter((k) => changes[k] !== undefined).map((k) => ({
+		field: k === "affected_component_ids" ? "affected_components" : k,
+		from: shown(now[k]),
+		to: shown(changes[k]),
+		...meta,
+		at,
+	}));
+	if (!made.length) return made;
+	if (changes.title !== undefined) db.prepare("UPDATE nodes SET title = ? WHERE id = ?").run(changes.title, finding.id);
+	if (changes.severity !== undefined || changes.category !== undefined || changes.cwe !== undefined)
+		db.prepare("UPDATE finding_attrs SET severity = ?, category = ?, cwe = ? WHERE node_id = ?").run(
+			changes.severity ?? now.severity,
+			changes.category ?? now.category,
+			changes.cwe !== undefined ? changes.cwe : now.cwe,
+			finding.id,
+		);
+	if (changes.affected_component_ids) {
+		db.prepare("DELETE FROM node_components WHERE node_id = ? AND role = 'affected'").run(finding.id);
+		linkComponents(db, finding.run_id, finding.id, changes.affected_component_ids, "affected");
+	}
+	const b = getNodeRow(db, finding.id)!.body;
+	updateNode(db, finding.id, {
+		body: {
+			...(changes.description !== undefined ? { description: changes.description } : {}),
+			...(changes.impact !== undefined ? { impact: changes.impact } : {}),
+			...(changes.evidence !== undefined ? { evidence: changes.evidence } : {}),
+			...(changes.remediation !== undefined ? { remediation: changes.remediation } : {}),
+			...(changes.verification_summary !== undefined ? { verification: { ...b.verification, summary: changes.verification_summary } } : {}),
+			amendments: [...((b.amendments ?? []) as Amendment[]), ...made],
+		},
+	});
+	const what = made.map((m) => (m.field === "severity" ? `severity ${m.from} -> ${m.to}` : m.field)).join(", ");
+	addEvent(db, finding.run_id, "finding_amended", meta.by, `${nodeLabel(finding)} revised (${what}): ${meta.reason}`, finding.id);
+	return made;
+}
+
+/** The short sentence added to a finding's verification summary when it becomes confirmed, in the run's language. */
+function confirmationNote(db: Db, runId: number, evidenceIds: number[]): string {
+	if (!evidenceIds.length) return "";
+	const refs = labelsOf(db, evidenceIds, runId).join(", ");
+	const language = languageName(getRunLanguage(db, runId)?.name);
+	if (language === "Korean") return `확인 근거: ${refs}.`;
+	const label = language && language !== "English" ? getStoredLabels(db, language)?.["run.confirmedBy"] : undefined;
+	return label ? `${label}: ${refs}.` : `Confirmed by ${refs}.`;
 }
 
 /** Records of the run with an unjudged contradiction, oldest first. */
@@ -1308,10 +1473,15 @@ function amend(db: Db, finding: NodeRow, change: { severity?: Severity; verifica
 	const method = made.some((m) => m.field === "verification" && m.to === "confirmed") && change.method ? change.method : attrs.verification_method;
 	db.prepare("UPDATE finding_attrs SET severity = ?, verification_status = ?, verification_method = ? WHERE node_id = ?").run(change.severity ?? attrs.severity, change.verification ?? attrs.verification_status, method, finding.id);
 	const fresh = getNodeRow(db, finding.id)!;
+	// Confirmed now: the summary, written when it was likely, says by what.
+	const note = made.some((m) => m.field === "verification" && m.to === "confirmed") ? confirmationNote(db, finding.run_id, meta.evidence_ids) : "";
+	const summary = String(fresh.body.verification?.summary ?? "").trim();
 	updateNode(db, finding.id, {
 		body: {
 			amendments: [...((fresh.body.amendments ?? []) as Amendment[]), ...made],
-			...(fresh.body.verification ? { verification: { ...fresh.body.verification, status: change.verification ?? attrs.verification_status, method } } : {}),
+			...(fresh.body.verification
+				? { verification: { ...fresh.body.verification, status: change.verification ?? attrs.verification_status, method, ...(note ? { summary: summary ? `${summary} ${note}` : note } : {}) } }
+				: {}),
 		},
 	});
 	for (const m of made) addEvent(db, finding.run_id, "finding_amended", meta.by, `${nodeLabel(finding)} ${m.field} ${m.from} -> ${m.to}: ${meta.reason}`, finding.id);
@@ -1326,6 +1496,12 @@ function linkFact(db: Db, intent: NodeRow, factId: number, f: FactInput): string
 	const confirms = unique(f.confirms ?? []);
 	const both = contradicts.filter((id) => confirms.includes(id));
 	if (both.length) fail(`a fact cannot both contradict and confirm ${labelOf(db, both[0]!, intent.run_id)}`);
+	const revises = f.revises ?? [];
+	const revised = unique(revises.map((r) => r.finding));
+	if (revised.length !== revises.length) fail("revises names a finding twice; put all changes of a finding in one entry");
+	const clash = revised.find((id) => contradicts.includes(id));
+	if (clash !== undefined)
+		fail(`a fact cannot both contradict and revise ${labelOf(db, clash, intent.run_id)}: contradicts says the record is false, revises says what to change in a weakness that stands`);
 	const target = (id: number, kinds: NodeKind[], field: string): NodeRow => {
 		const node = getNodeRow(db, id);
 		if (!node || !kinds.includes(node.kind)) fail(`${field} names ${labelOf(db, id, intent.run_id)}, which is not a ${kinds.join(" or ")}`);
@@ -1373,6 +1549,33 @@ function linkFact(db: Db, intent: NodeRow, factId: number, f: FactInput): string
 			notes.push(`${nodeLabel(node)} is now confirmed.`);
 		}
 	}
+	for (const r of revises) {
+		const node = target(r.finding, ["finding"], "revises");
+		if (node.run_id !== intent.run_id) {
+			notes.push(`${nodeLabel(node, intent.run_id)} belongs to run #${node.run_id}: that run's record is not changed. Report the weakness in this run with security_report_finding if it is not reported here.`);
+			continue;
+		}
+		if (node.state === "dismissed") {
+			notes.push(`${nodeLabel(node)} is dismissed; nothing is changed.`);
+			continue;
+		}
+		const { finding: _finding, ...input } = r;
+		const { changes, warnings } = checkChanges(db, node, input, `revises (${nodeLabel(node)})`);
+		notes.push(...warnings.map((w) => `${nodeLabel(node)}: ${w}`));
+		const fields = REVISABLE_FIELDS.filter((k) => changes[k] !== undefined).join(", ");
+		if (!fields) {
+			notes.push(`${nodeLabel(node)} already has these values; nothing is proposed.`);
+			continue;
+		}
+		if (node.author === author) {
+			applyChanges(db, node, changes, { reason: f.title, evidence_ids: [factId], by: author });
+			notes.push(`${nodeLabel(node)} is your own finding: ${fields} changed.`);
+			continue;
+		}
+		updateNode(db, node.id, { body: { revisions: [...((node.body.revisions ?? []) as Revision[]), { fact_id: factId, changes, status: "open", at: nowIso() }] } });
+		addEvent(db, intent.run_id, "revision_proposed", author, `${labelOf(db, factId)} proposes to change ${fields} of ${nodeLabel(node)}`, node.id);
+		notes.push(`A change of ${fields} of ${nodeLabel(node)} is proposed; the planner decides.`);
+	}
 	return notes;
 }
 
@@ -1382,6 +1585,10 @@ export interface JudgeInput extends GoalDecisions {
 	evidence_ids?: number[];
 	severity?: Severity;
 	verification_status?: "confirmed" | "likely";
+	/** amended: changes of the finding's other fields. */
+	changes?: FindingChanges;
+	/** amended: facts whose proposed changes apply (changes overrides single fields). */
+	accept?: number[];
 }
 
 /** The planner's decision on a record: refuted by evidence, upheld against a contradiction, or amended. */
@@ -1390,6 +1597,7 @@ export function judgeRecord(db: Db, runId: number, nodeId: number, input: JudgeI
 		const node = requireNode(db, runId, nodeId, ["fact", "finding"], "record", (n) => `${nodeLabel(n, runId)} belongs to run #${n.run_id}; records of other runs are not changed. A fact of this run that names it in contradicts is linked to it.`);
 		const reason = nonEmpty(input.reason, "reason");
 		const disputes = openDisputes(node);
+		const revisions = node.kind === "finding" ? openRevisions(node) : [];
 		const evidence = unique([...(input.evidence_ids ?? []), ...disputes.map((d) => d.fact_id)]);
 		for (const id of input.evidence_ids ?? []) {
 			const e = requireNode(db, runId, id, ["fact", "finding"], "evidence");
@@ -1402,7 +1610,14 @@ export function judgeRecord(db: Db, runId: number, nodeId: number, input: JudgeI
 			if (node.state === "dismissed") fail(`${nodeLabel(node)} is already dismissed`);
 			if (!evidence.length) fail("refuted needs evidence: a fact that names this record in contradicts, or evidence_ids of facts or findings that disprove it");
 			const goals = settleGoals(db, runId, nodeId, input, `${nodeLabel(node)} was refuted`);
-			updateNode(db, nodeId, { state: "dismissed", body: { triage: { state: "dismissed", cause: "refuted", refuted_by: evidence, reason, at: nowIso() }, disputes: closeDisputes(node, "accepted", reason) } });
+			updateNode(db, nodeId, {
+				state: "dismissed",
+				body: {
+					triage: { state: "dismissed", cause: "refuted", refuted_by: evidence, reason, at: nowIso() },
+					disputes: closeDisputes(node, "accepted", reason),
+					...(revisions.length ? { revisions: closeRevisions(node, reason) } : {}),
+				},
+			});
 			db.prepare("DELETE FROM edges WHERE src = ? AND rel = 'proves'").run(nodeId);
 			addEvent(db, runId, "record_judged", "planner", `${nodeLabel(node)} refuted by ${labelsOf(db, evidence).join(", ")}: ${reason}`, nodeId);
 			const built = builtOn(db, nodeId);
@@ -1420,10 +1635,14 @@ export function judgeRecord(db: Db, runId: number, nodeId: number, input: JudgeI
 		}
 		if (input.decision === "upheld") {
 			const refuted = node.state === "dismissed" && ["refuted", "retracted"].includes(node.body.triage?.cause);
-			if (!disputes.length && !refuted) fail(`${nodeLabel(node)} is neither disputed nor refuted; there is nothing to uphold`);
+			if (!disputes.length && !revisions.length && !refuted) fail(`${nodeLabel(node)} is neither disputed nor refuted and has no proposed changes; there is nothing to uphold`);
 			updateNode(db, nodeId, {
 				state: refuted ? active : node.state,
-				body: { disputes: closeDisputes(node, "rejected", reason), ...(refuted ? { triage: { state: active, reason, at: nowIso() } } : {}) },
+				body: {
+					disputes: closeDisputes(node, "rejected", reason),
+					...(revisions.length ? { revisions: closeRevisions(node, reason) } : {}),
+					...(refuted ? { triage: { state: active, reason, at: nowIso() } } : {}),
+				},
 			});
 			addEvent(db, runId, "record_judged", "planner", `${nodeLabel(node)} upheld${refuted ? " and restored" : ""}: ${reason}`, nodeId);
 			return { id: nodeId, state: refuted ? active : node.state, ...(refuted && node.body.triage?.cause === "refuted" ? { note: "Goals reopened when it was refuted stay open; prove them again with security_prove_goal." } : {}) };
@@ -1433,11 +1652,35 @@ export function judgeRecord(db: Db, runId: number, nodeId: number, input: JudgeI
 		if (node.state !== "reported") fail(`${nodeLabel(node)} is ${node.state}; only a reported finding can be amended`);
 		if (input.severity && !SEVERITIES.includes(input.severity)) fail(`severity must be one of ${SEVERITIES.join(", ")}`);
 		if (input.verification_status && !["confirmed", "likely"].includes(input.verification_status)) fail("verification_status must be confirmed or likely");
-		if (!input.severity && !input.verification_status) fail("amended needs severity or verification_status");
-		const made = amend(db, node, { severity: input.severity, verification: input.verification_status }, { reason, evidence_ids: evidence, by: "planner" });
+		const accept = unique(input.accept ?? []);
+		for (const id of accept)
+			if (!revisions.some((r) => r.fact_id === id))
+				fail(
+					`accept names ${labelOf(db, id, runId)}, which proposes no open change of ${nodeLabel(node)}${revisions.length ? `; open proposals: ${labelsOf(db, revisions.map((r) => r.fact_id), runId).join(", ")}` : ""}`,
+				);
+		const wanted: FindingChanges = {
+			...Object.assign({}, ...revisions.filter((r) => accept.includes(r.fact_id)).map((r) => r.changes)),
+			...(input.changes ?? {}),
+			...(input.severity ? { severity: input.severity } : {}),
+		};
+		const changing = REVISABLE_FIELDS.some((k) => wanted[k] !== undefined);
+		if (!changing && !input.verification_status) fail("amended needs severity, verification_status, changes, or accept");
+		const checked = changing ? checkChanges(db, node, wanted, "changes") : { changes: {}, warnings: [] };
+		const meta = { reason, evidence_ids: unique([...evidence, ...accept]), by: "planner" };
+		const made = [...applyChanges(db, node, checked.changes, meta), ...amend(db, getNodeRow(db, nodeId)!, { verification: input.verification_status }, meta)];
 		if (!made.length) fail(`${nodeLabel(node)} already has these values`);
-		if (disputes.length) updateNode(db, nodeId, { body: { disputes: closeDisputes(getNodeRow(db, nodeId)!, "amended", reason) } });
-		return { id: nodeId, state: node.state, amended: made.map((m) => `${m.field} ${m.from} -> ${m.to}`) };
+		const fresh = getNodeRow(db, nodeId)!;
+		if (disputes.length || revisions.length)
+			updateNode(db, nodeId, {
+				body: { ...(disputes.length ? { disputes: closeDisputes(fresh, "amended", reason) } : {}), ...(revisions.length ? { revisions: closeRevisions(fresh, reason, accept) } : {}) },
+			});
+		return {
+			id: nodeId,
+			state: node.state,
+			amended: made.map((m) => (m.field === "severity" || m.field === "verification" ? `${m.field} ${m.from} -> ${m.to}` : m.field)),
+			...(revisions.length ? { proposals: { accepted: accept, rejected: revisions.map((r) => r.fact_id).filter((id) => !accept.includes(id)) } } : {}),
+			...(checked.warnings.length ? { warnings: checked.warnings } : {}),
+		};
 	});
 }
 
@@ -1490,28 +1733,46 @@ export interface FindingInput {
 	language_issues?: string[];
 }
 
+/** The category is a fixed type, so reports can count findings by type (docs/DESIGN.md §17.6). */
+function findingCategory(value: unknown): string {
+	const text = String(value ?? "");
+	const family = exactType(text) ? undefined : exactFamily(text);
+	if (family) fail(`category ${family} is a family of types, not a type; choose one of: ${typesOfFamily(family).join(", ")}.\n\n${FINDING_TYPE_HELP}`);
+	return exactType(text) ?? fail(`category must be one of the types below.\n\n${FINDING_TYPE_HELP}`);
+}
+
+/** The CWE must exist and be usable for mapping (docs/DESIGN.md §17.12); none when empty. */
+function findingCwe(value: unknown): string | null {
+	const cwe = value === undefined || value === null || !String(value).trim() ? null : (normalizeCwe(String(value)) ?? fail('cwe must look like "CWE-639"; omit it when unsure'));
+	if (cwe) {
+		const check = checkCwe(cwe);
+		if (check.error) fail(check.error);
+	}
+	return cwe;
+}
+
+/** Broad CWE entries and a category the CWE does not usually have only warn. */
+function cweWarnings(category: string, cwe: string | null, cweChanged: boolean): string[] {
+	const warnings: string[] = [];
+	if (!cwe) return warnings;
+	const check = checkCwe(cwe);
+	if (cweChanged && check.warning) warnings.push(check.warning);
+	const cweType = typeFromCwe(cwe);
+	if (cweType && category === "other") warnings.push(`category is other, so the report counts this finding as ${cweType}, the type of ${cwe}.`);
+	else if (cweType && cweType !== category)
+		warnings.push(
+			`category ${category} differs from ${cweType}, the type usually given to ${cwe}. The finding was recorded and the report counts it as ${category}. For later findings, pick the type that names the defect itself (a general or result type only when no specific type does), and check that the CWE is the most specific match.`,
+		);
+	return warnings;
+}
+
 export function reportFinding(db: Db, intentId: number, f: FindingInput): { id: number; warnings?: string[] } {
 	return transaction(db, () => {
 		const intent = requireWorkerIntent(db, intentId);
 		if (!SEVERITIES.includes(f.severity)) fail(`severity must be one of ${SEVERITIES.join(", ")}`);
-		// The category is a fixed type, so reports can count findings by type (docs/DESIGN.md §17.6).
-		const family = exactType(f.category) ? undefined : exactFamily(f.category);
-		if (family) fail(`category ${family} is a family of types, not a type; choose one of: ${typesOfFamily(family).join(", ")}.\n\n${FINDING_TYPE_HELP}`);
-		const category = exactType(f.category) ?? fail(`category must be one of the types below.\n\n${FINDING_TYPE_HELP}`);
-		const cwe = f.cwe === undefined || f.cwe === null || !String(f.cwe).trim() ? null : (normalizeCwe(f.cwe) ?? fail('cwe must look like "CWE-639"; omit it when unsure'));
-		// The CWE must exist and be usable for mapping; broad entries and a type mismatch only warn (docs/DESIGN.md §17.12).
-		const warnings: string[] = [];
-		if (cwe) {
-			const check = checkCwe(cwe);
-			if (check.error) fail(check.error);
-			if (check.warning) warnings.push(check.warning);
-			const cweType = typeFromCwe(cwe);
-			if (cweType && category === "other") warnings.push(`category is other, so the report counts this finding as ${cweType}, the type of ${cwe}.`);
-			else if (cweType && cweType !== category)
-				warnings.push(
-					`category ${category} differs from ${cweType}, the type usually given to ${cwe}. The finding was recorded and the report counts it as ${category}. For later findings, pick the type that names the defect itself (a general or result type only when no specific type does), and check that the CWE is the most specific match.`,
-				);
-		}
+		const category = findingCategory(f.category);
+		const cwe = findingCwe(f.cwe);
+		const warnings = cweWarnings(category, cwe, true);
 		const v = f.verification ?? fail("verification is required");
 		if (v.status !== "confirmed" && v.status !== "likely") fail("verification.status must be confirmed or likely");
 		if (!["source_review", "behavioral_observation", "configuration_review"].includes(v.method))
@@ -1588,6 +1849,7 @@ export function setFindingState(
 			body: {
 				triage: { state: input.state, duplicate_of: input.duplicate_of ?? null, reason, at: nowIso() },
 				...(input.state === "dismissed" && openDisputes(finding).length ? { disputes: closeDisputes(finding, "accepted", reason) } : {}),
+				...(input.state !== "reported" && openRevisions(finding).length ? { revisions: closeRevisions(finding, reason) } : {}),
 			},
 		});
 		addEvent(db, runId, "finding_state", "planner", `${nodeLabel(finding)} ${input.state}${input.duplicate_of ? ` of ${labelOf(db, input.duplicate_of)}` : ""}: ${reason}`, findingId);

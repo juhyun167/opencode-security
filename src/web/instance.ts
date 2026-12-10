@@ -41,7 +41,7 @@ export function accessLinks(port: number): AccessLinks {
 }
 
 /** What to say under the addresses. */
-export const LINK_NOTE = "No key is needed: anyone who can reach this port can read the review records, so use it on trusted networks only.";
+export const LINK_NOTE = "No key is needed: anyone who can reach this port can read the review records and answer the questions the run asks you (scope, rules, logins), so use it on trusted networks only.";
 
 /** The links as shown to the user. */
 export function linksText(links: AccessLinks): string {

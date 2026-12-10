@@ -13,6 +13,7 @@ import { collectReport } from "../report/collect.ts";
 import { type Complete, consolidate } from "../report/consolidate.ts";
 import { REPORT_MARKER, renderConsolidatedReport } from "../report/render.ts";
 import { ActivityRecorder, insertActivity } from "../core/activity.ts";
+import type { AskWeb } from "../core/asks.ts";
 import { type Db, DbHandle } from "../core/db.ts";
 import { answerRequest, cancelRequest, cancelSystemRequests, createRequest, requestsToShow, frontSession, ownSessions, getBinding, getRequest, liveBinding, clientAttached, heartbeat, pendingRequests, takeInbox, type UserRequest, wrapperAttached } from "../core/ext.ts";
 import { footerText } from "../core/footer.ts";
@@ -388,16 +389,22 @@ export default Plugin.define({
 			const question = (await ctx.tool.list()).find((t: any) => t.name === "question" || t.id === "question");
 			try {
 				if (!question?.execute) throw new Error("opencode's question tool is not available");
-				// Auto mode (docs/DESIGN.md §36) may answer while the form is open: the first answer is taken.
+				// Auto mode (docs/DESIGN.md §36), the web UI's question window, or a terminal may answer while the
+				// form is open: the first answer is taken, and the form is closed (stopping its call cancels it).
 				let settled = false;
 				const elsewhere = (async () => {
 					while (!settled && getRequest(d, req.id)?.state === "pending") await sleep(300);
 					return undefined;
 				})();
-				const form = Promise.resolve(question.execute({ questions: formQuestions(req) }, call));
+				const close = new AbortController();
+				const context = call ? { ...call, signal: call.signal ? AbortSignal.any([call.signal, close.signal]) : close.signal } : call;
+				const form = Promise.resolve(question.execute({ questions: formQuestions(req) }, context));
 				form.catch(() => {}); // answered elsewhere first: the form's own end does not matter
 				const result = await Promise.race([form, elsewhere]).finally(() => (settled = true));
-				if (getRequest(d, req.id)?.state !== "pending") return getRequest(d, req.id)!;
+				if (getRequest(d, req.id)?.state !== "pending") {
+					close.abort();
+					return getRequest(d, req.id)!;
+				}
 				const answers = (result?.output?.answers ?? result?.metadata?.answers ?? []) as string[][];
 				answerRequest(d, req.id, formAnswer(req, answers), "form");
 			} catch (error) {
@@ -438,8 +445,8 @@ export default Plugin.define({
 			const stateFile = String(req.payload.state_file ?? `${params.name}.json`);
 			const { observe } = loginConsent(req.answer?.choice);
 			const disabled = getEnforcement(d, run.id)?.sandbox === "disabled";
-			const step = (q: { title: string; body: string; options: string[]; descriptions: string[] }) =>
-				askLoginStep(createRequest(d, { runId: run.id, kind: "decision", askedBy: "system", title: q.title, body: q.body, payload: { question: q.body, options: q.options, descriptions: q.descriptions, applied: 1, login_request: req.id } }), ask);
+			const step = (q: { title: string; body: string; options: string[]; descriptions: string[]; web: AskWeb }) =>
+				askLoginStep(createRequest(d, { runId: run.id, kind: "decision", askedBy: "system", title: q.title, body: q.body, payload: { question: q.body, options: q.options, descriptions: q.descriptions, web: q.web, applied: 1, login_request: req.id } }), ask);
 			const handlers = {
 				waitForUser: async () => waitAnswer(await step(waitQuestion(params, stateFile, config.browserLoginTimeoutMinutes))),
 				onCheckFailed: async (check: LoginCheck) => checkAnswer(await step(checkQuestion(params, stateFile, check))),
@@ -583,9 +590,9 @@ export default Plugin.define({
 			return `Run #${runId} deleted (${deleted.findings} finding(s), ${deleted.facts} fact(s)).${failed.length ? ` Could not remove: ${failed.join("; ")}.` : ""}${stale ? ` ${CONSOLIDATED_REPORT_FILE} still includes it; "/security-review report" rebuilds it.` : ""}`;
 		};
 		/** A question of opencode-security itself to the user; undefined when nobody could answer. */
-		const askUser = async (runId: number, title: string, body: string, options: string[]): Promise<string | undefined> => {
+		const askUser = async (runId: number, title: string, body: string, options: string[], web?: AskWeb): Promise<string | undefined> => {
 			const d = database();
-			const req = await ask(createRequest(d, { runId, kind: "decision", askedBy: "system", title, body, payload: { options, applied: 1 } }), undefined);
+			const req = await ask(createRequest(d, { runId, kind: "decision", askedBy: "system", title, body, payload: { options, applied: 1, ...(web ? { web } : {}) } }), undefined);
 			const choice = req.state === "answered" ? String(req.answer?.choice ?? "") : "";
 			return options.includes(choice) ? choice : undefined;
 		};
@@ -594,6 +601,15 @@ export default Plugin.define({
 		const STOP_CANCEL = "Cancel (keep running)";
 		const DELETE_YES = "Delete";
 		const DELETE_NO = "Keep";
+		/** How the questions of stopping and deleting look in the web UI's question window. */
+		const STOP_WEB = (runId: number): AskWeb => ({
+			title: `Stop run ${runId}?`,
+			lead: "Its workers are stopped at once. A kept run gets a partial report and can be continued later; a deleted run is removed with its records.",
+			text: "",
+			labels: ["Stop and keep", "Stop and delete", "Keep running"],
+			danger: [1],
+		});
+		const deleteWeb = (d: Db, runId: number): AskWeb => ({ title: `Delete run ${runId}?`, lead: deletionText(d, runId).replace(/\n/g, " "), text: "", labels: ["Keep the run", "Delete"], danger: [1] });
 
 		// ── web UI ────────────────────────────────────────────────────
 		// Served by this process from the start of a run (docs/DESIGN.md §10), unless another process
@@ -621,7 +637,7 @@ export default Plugin.define({
 		/** The web UI's addresses for the message that starts a run, or why there is none. */
 		const webStartLines = async (): Promise<string> => {
 			const link = await webLinkText();
-			return link.text ? `Web UI (read-only): ${link.text.split("\n").slice(0, -1).join("\n")}` : `Web UI: not available (${link.error}).`;
+			return link.text ? `Web UI: ${link.text.split("\n").slice(0, -1).join("\n")}` : `Web UI: not available (${link.error}).`;
 		};
 
 		/** What opencode would refuse in the planner's and the workers' model, read from its model list. */
@@ -690,11 +706,11 @@ export default Plugin.define({
 					if (!live) throw new ReviewError("there is no live run to stop");
 					// A reopened run that was not confirmed yet goes back to how it ended: nothing to keep or delete.
 					const reverting = live.status === "scoping" && !!live.scope_confirmed_at && !!pendingContinuation(d, live.id);
-					let choice = reverting || text === "stop keep" ? STOP_KEEP : text === "stop delete" ? STOP_DELETE : await askUser(live.id, `Stop security review run #${live.id}?`, "The run can be kept with a partial report, or deleted with everything it recorded.", [STOP_KEEP, STOP_DELETE, STOP_CANCEL]);
+					let choice = reverting || text === "stop keep" ? STOP_KEEP : text === "stop delete" ? STOP_DELETE : await askUser(live.id, `Stop security review run #${live.id}?`, "The run can be kept with a partial report, or deleted with everything it recorded.", [STOP_KEEP, STOP_DELETE, STOP_CANCEL], STOP_WEB(live.id));
 					// Nobody answered (no terminal attached): stopping is what was asked for, and nothing is deleted unasked.
 					if (choice === undefined) choice = STOP_KEEP;
 					if (choice === STOP_CANCEL) return say(`Run #${live.id} keeps running.`);
-					if (choice === STOP_DELETE && (await askUser(live.id, `Delete run #${live.id}?`, deletionText(d, live.id), [DELETE_NO, DELETE_YES])) !== DELETE_YES) return say(`Nothing was deleted, and run #${live.id} keeps running.`);
+					if (choice === STOP_DELETE && (await askUser(live.id, `Delete run #${live.id}?`, deletionText(d, live.id), [DELETE_NO, DELETE_YES], deleteWeb(d, live.id))) !== DELETE_YES) return say(`Nothing was deleted, and run #${live.id} keeps running.`);
 					const message = await engine.stop(choice === STOP_DELETE ? "stopped and deleted by user" : undefined);
 					release(sessionId);
 					if (choice !== STOP_DELETE || reverting) return say(message);
@@ -707,7 +723,7 @@ export default Plugin.define({
 					const run = getRun(d, id);
 					if (!run) throw new ReviewError(`run #${id} does not exist`);
 					if (isLive(run)) throw new ReviewError(`run #${id} is ${isPaused(run) ? "paused" : run.status}: stop it first ("/security-review stop" offers to delete it)`);
-					const answer = await askUser(id, `Delete run #${id}?`, deletionText(d, id), [DELETE_NO, DELETE_YES]);
+					const answer = await askUser(id, `Delete run #${id}?`, deletionText(d, id), [DELETE_NO, DELETE_YES], deleteWeb(d, id));
 					if (answer !== DELETE_YES) return say(answer === DELETE_NO ? `Run #${id} was kept.` : `Run #${id} was not deleted: nobody confirmed it. Deleting needs your confirmation in the terminal.`);
 					return say(await removeRun(id));
 				}

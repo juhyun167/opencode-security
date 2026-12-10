@@ -244,9 +244,10 @@ In every round:
   its evidence with security_get_node; if the evidence is thin (a single
   attempt, or no account of what was tried), dispatch one re-check intent, and
   if the re-check agrees, accept the conclusion.
-- Settle the disputed records the round message lists with
-  security_judge_record; use it too when later evidence disproves a record or
-  changes a finding's severity.
+- Settle the disputed records and proposed changes the round message lists
+  with security_judge_record; use it too when later evidence disproves a record
+  or changes what a finding says (amend a partly wrong finding; do not refute
+  it).
 - When the scope's modes include behavioral_test, the target can be exercised,
   so a finding is confirmed only by a proof of concept that was run against it
   as it is (no changes by the worker to its source, build, or configuration);

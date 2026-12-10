@@ -1,0 +1,266 @@
+/* The question window (DESIGN.md §7): one quiet panel for every request that waits for the user,
+   after the dialogs of the reference pages. Who asks, a title, a paragraph, what is decided on, and
+   buttons; a click on a button is the answer. */
+.ask-layer {
+	position: fixed;
+	inset: 0;
+	z-index: 60;
+	display: grid;
+	place-items: center;
+	padding: var(--space-4);
+	/* The sunken ground (--bg-sunken, #080808) at 62%, as the reference dims the page under a window. */
+	background: rgba(8, 8, 8, 0.62);
+	animation: ask-fade var(--pane) var(--ease);
+}
+@keyframes ask-fade {
+	from {
+		opacity: 0;
+	}
+}
+.ask {
+	display: flex;
+	flex-direction: column;
+	width: min(520px, 100%);
+	max-height: min(720px, calc(100vh - 2 * var(--space-4)));
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-5);
+	background: var(--bg-surface);
+	box-shadow: var(--shadow-float);
+	animation: ask-in var(--pane) var(--ease);
+}
+.ask:focus-visible {
+	outline: none;
+}
+@keyframes ask-in {
+	from {
+		transform: translateY(8px);
+	}
+}
+/* Rules need the width of a rule's line. */
+.ask--wide {
+	width: min(680px, 100%);
+}
+.ask__head {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-5) var(--space-5) 0;
+}
+/* Who asks and for how long; on the right, where in a row of questions this one is, and the way out. */
+.ask__meta {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 28px;
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.ask__meta > :first-child {
+	margin-right: auto;
+}
+.ask__meta .btn {
+	margin-right: calc(var(--space-2) * -1);
+	border-color: transparent;
+}
+.ask__title {
+	font-family: var(--font-display);
+	font-size: 22px;
+	line-height: 30px;
+	font-weight: var(--fw-title);
+	letter-spacing: -0.01em;
+	text-wrap: pretty;
+	overflow-wrap: anywhere;
+}
+.ask__lead {
+	color: var(--muted);
+	text-wrap: pretty;
+	overflow-wrap: anywhere;
+}
+/* What is decided on: the only part that scrolls; its end fades while more follows. */
+.ask__body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+	padding: var(--space-4) var(--space-5) 0;
+	overscroll-behavior: contain;
+}
+.ask__body--more {
+	mask-image: linear-gradient(#fff calc(100% - 40px), transparent);
+}
+.ask__text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.ask__label {
+	margin-bottom: var(--space-1);
+	color: var(--dim);
+	font: 500 12px / 18px var(--font-sans);
+}
+.ask__items li {
+	padding: 2px 0;
+}
+/* Rule rows, as in the Constraints view, on the sunken ground of a code block. */
+.ask__box {
+	border-radius: var(--radius-3);
+	background: var(--bg-sunken);
+	overflow: hidden;
+}
+.ask__box .krule {
+	padding-left: var(--space-4);
+	padding-right: var(--space-4);
+}
+.ask__box .krules {
+	padding: var(--space-1) 0;
+}
+.krule--gone .keffect,
+.krule--gone .ktext,
+.krule--gone .ktext .mono {
+	color: var(--dim);
+	text-decoration: line-through;
+	text-decoration-color: var(--line-control);
+}
+.ask .facts {
+	gap: var(--space-1) var(--space-5);
+}
+.ask__note {
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+	overflow-wrap: anywhere;
+}
+.ask__note--warn {
+	color: var(--yellow);
+}
+.ask__note--error {
+	color: var(--red);
+}
+.ask__note--foot {
+	margin-top: calc(var(--space-2) * -1);
+	padding: 0 var(--space-5) var(--space-4);
+}
+.ask__link {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+	text-decoration: underline;
+	text-decoration-color: var(--line-control);
+	cursor: pointer;
+}
+.ask__link:hover {
+	color: var(--text);
+}
+/* The answers: buttons at the end, the affirmative one last. */
+.ask__actions {
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--space-2);
+	padding: var(--space-5);
+}
+/* With three answers, the one furthest from the affirmative keeps to the other side. */
+.ask__actions--apart > :first-child {
+	margin-right: auto;
+}
+/* Answers that need a sentence each: one button per line. */
+.ask__actions--stack {
+	flex-direction: column;
+	flex-wrap: nowrap;
+}
+.ask-opt {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	padding: 10px var(--space-4);
+	border: 0;
+	border-radius: var(--radius-3);
+	background: var(--bg-raised);
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--fast) var(--ease);
+}
+.ask-opt:hover:not(:disabled) {
+	background: var(--bg-hover);
+}
+.ask-opt:disabled {
+	cursor: default;
+	color: var(--dim);
+}
+.ask-opt strong {
+	font-weight: 500;
+}
+.ask-opt small {
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.ask-opt--quiet {
+	background: none;
+	color: var(--muted);
+}
+.ask-opt--danger strong {
+	color: var(--red);
+}
+/* Cannot be undone, or lowers protection: red in the line and the word only. */
+.btn--stop {
+	background: transparent;
+	border-color: color-mix(in srgb, var(--red) 55%, transparent);
+	color: var(--red);
+}
+.btn--stop:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+/* A typed answer (what should change, "Something else…"): a field and its buttons, where the answers were. */
+.ask__reply {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	width: 100%;
+}
+.ask__reply input {
+	flex: 1 1 200px;
+	min-width: 0;
+	height: 38px;
+	padding: 0 var(--space-3);
+	border: 1px solid var(--line-control);
+	border-radius: var(--radius-3);
+	background: var(--bg-sunken);
+}
+.ask__reply input::placeholder {
+	color: var(--dim);
+}
+.ask__reply input:focus-visible {
+	outline: none;
+	border-color: var(--focus);
+}
+/* Answered in opencode or in another window meanwhile: said where the buttons were, then the window closes. */
+.ask__done {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	margin-right: auto;
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
+.ask__done::before {
+	content: "";
+	flex: none;
+	transform: translateY(-1px);
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--green);
+}
+/* Auto mode: when the question is answered without the user. The one part of the meta line that asks for a decision. */
+.ask__auto {
+	color: var(--text);
+}

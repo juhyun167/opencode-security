@@ -5,6 +5,7 @@ import { relative } from "node:path";
 import { loginBrowserAvailability } from "../browser/install.ts";
 import { LOGIN_NAME, type LoginCheck, loginPlacement, type LoginResult } from "../browser/login.ts";
 import type { Db } from "../core/db.ts";
+import type { AskWeb } from "../core/asks.ts";
 import { createRequest, pendingRequests, type UserRequest } from "../core/ext.ts";
 import { loginsDir } from "../core/overview.ts";
 import { getEnforcement, getPolicy } from "../core/policy-store.ts";
@@ -135,12 +136,26 @@ export function requestedText(params: LoginParams, stateFile: string): string {
 }
 
 /** The question while the window is open. */
-export function waitQuestion(params: LoginParams, stateFile: string, timeoutMinutes: number): { title: string; body: string; options: string[]; descriptions: string[] } {
+export function waitQuestion(params: LoginParams, stateFile: string, timeoutMinutes: number): { title: string; body: string; options: string[]; descriptions: string[]; web: AskWeb } {
 	return {
 		title: `Log in as "${params.name}" in the browser window`,
 		body: `${requestedText(params, stateFile)}\n\nLog in in the browser window that opened. Choose ${LOGIN_DONE} when the logged-in page is shown, or ${LOGIN_CANCEL} to close the window without saving. When the login failed (for example the site answered 429 Too Many Requests), type what happened instead: the window closes without saving and the planner is told. The window closes on its own after ${timeoutMinutes} min.`,
 		options: [LOGIN_DONE, LOGIN_CANCEL, LOGIN_REPORT],
 		descriptions: ["The cookies and storage are saved for the workers", "Close the window without saving", "Better: type what happened instead of choosing this"],
+		// The web UI's question window: the problem is typed after choosing it, and its text is the answer.
+		web: {
+			who: "Login",
+			lead: "Choose Done when the logged-in page is shown. The cookies and storage are then saved for the workers.",
+			text: "",
+			facts: [
+				["Account", params.reason],
+				["Login page", params.url],
+			],
+			note: `When the login failed, report the problem: the window closes without saving and the planner is told. The window closes on its own after ${timeoutMinutes} min.`,
+			labels: [LOGIN_DONE, LOGIN_CANCEL, "Report a problem…"],
+			descriptions: [],
+			feedback: { choice: 2, prompt: "What happened? (passed to the planner)", required: true },
+		},
 	};
 }
 
@@ -154,7 +169,7 @@ export function waitAnswer(req: UserRequest | undefined): boolean | { message: s
 }
 
 /** The question when the logged-in check failed. */
-export function checkQuestion(params: LoginParams, stateFile: string, check: LoginCheck): { title: string; body: string; options: string[]; descriptions: string[] } {
+export function checkQuestion(params: LoginParams, stateFile: string, check: LoginCheck): { title: string; body: string; options: string[]; descriptions: string[]; web: AskWeb } {
 	return {
 		title: `"${params.name}" does not look logged in`,
 		body: [
@@ -165,6 +180,17 @@ export function checkQuestion(params: LoginParams, stateFile: string, check: Log
 		].join("\n"),
 		options: [CHECK_RETRY, CHECK_SAVE, CHECK_CANCEL],
 		descriptions: ["Log in, then choose Done again", "Save what the window has now", "Close the window without saving"],
+		web: {
+			who: "Login",
+			lead: "A state saved now would most likely be a session that is not logged in, and workers could not use it.",
+			text: "",
+			facts: [
+				["Check page", check.url],
+				["Ended at", check.final_url ? `${check.final_url}${check.title ? ` ("${check.title}")` : ""}` : "could not be read (was the window closed?)"],
+			],
+			labels: [CHECK_RETRY, CHECK_SAVE, "Cancel"],
+			descriptions: [],
+		},
 	};
 }
 

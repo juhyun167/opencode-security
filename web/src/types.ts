@@ -238,3 +238,37 @@ export interface RefusalDetail extends Refusal {
 	suggestion: string | null;
 	commands: Array<{ id: number; summary: string; detail: string | null; state: string | null; at: string }>;
 }
+
+/** A question that waits for the user, as the question window shows it (src/core/asks.ts Ask). */
+export interface AskRule extends Pick<ConstraintRule, "effect" | "action" | "host" | "cidr" | "ports" | "methods" | "paths" | "note"> {
+	off?: boolean;
+	change?: "added" | "removed";
+}
+
+export interface Ask {
+	id: number;
+	state: "pending" | "answered";
+	at: string;
+	answered_at: string | null;
+	/** Where it was answered: web | tui | cli | form | auto. */
+	via: string | null;
+	answer: { label: string | null; reason?: string } | null;
+	/** Auto mode: when the question is answered automatically unless someone answers first. */
+	auto_at?: string;
+	who: string;
+	run_id: number | null;
+	title: string;
+	lead?: string;
+	text?: string;
+	facts?: Array<[string, string]>;
+	rules?: AskRule[];
+	all_rules?: AskRule[];
+	advisories?: string[];
+	warnings?: string[];
+	note?: string;
+	choices: Array<{ label: string; description?: string; tone?: "danger" | "quiet" }>;
+	primary: number;
+	stack: boolean;
+	feedback?: { choice: number; prompt: string; required: boolean };
+	step?: [number, number];
+}

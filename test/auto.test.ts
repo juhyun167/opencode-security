@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_CONFIG, type SecurityConfig } from "../src/config.ts";
+import { shownAsks } from "../src/core/asks.ts";
 import { answerRequest, createRequest, getBinding, getRequest, pendingRequests } from "../src/core/ext.ts";
 import { getPolicy } from "../src/core/policy-store.ts";
 import { renderReport } from "../src/core/report.ts";
@@ -239,6 +240,32 @@ test("a reviewer that gives no usable answer three times leaves the request to t
 		for (let i = 0; i < 5; i++) await s.settle();
 		assert.equal(getRequest(s.t.db, r.id)!.state, "pending");
 		assert.equal(s.calls.length, 6, "three reviews of two tries each");
+	} finally {
+		s.t.cleanup();
+	}
+});
+
+test("the web UI's question window is told when auto mode answers, and no longer when it will not", async () => {
+	const s = setup({ reply: () => "I cannot decide" });
+	try {
+		const run = await active(s, { auto: false });
+		const r = createRequest(s.t.db, { runId: run.id, kind: "decision", askedBy: "planner", title: "q", body: "b", payload: { options: ["A", "B"] } });
+		await s.tick();
+		assert.equal(shownAsks(s.t.db)[0]!.auto_at, undefined, "auto mode is off");
+		s.engine.setAuto(true);
+		const before = Date.now();
+		await s.tick();
+		const at = Date.parse(shownAsks(s.t.db)[0]!.auto_at ?? "");
+		assert.ok(at >= before && at <= Date.now() + 30, "when the wait of auto mode ends");
+		s.engine.setAuto(false);
+		await s.tick();
+		assert.equal(shownAsks(s.t.db)[0]!.auto_at, undefined, "switched off: the request waits for the user");
+		// The reviewer gives no usable answer three times: the request is left to the user, and the page says nothing of auto mode.
+		s.engine.setAuto(true);
+		for (let i = 0; i < 5; i++) await s.settle();
+		assert.equal(getRequest(s.t.db, r.id)!.state, "pending");
+		await s.tick();
+		assert.equal(shownAsks(s.t.db)[0]!.auto_at, undefined);
 	} finally {
 		s.t.cleanup();
 	}

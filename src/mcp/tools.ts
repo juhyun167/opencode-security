@@ -154,6 +154,26 @@ function many(ctx: ToolContext, values: unknown[] | undefined, kinds: readonly N
 	return resolveRefs(ctx.db, values, { runId, kinds, field });
 }
 
+/** The fields of a finding a change may give (src/core/store.ts FindingChanges); give only what changes, in full. */
+const findingChangeShape = {
+	title: z.string().optional(),
+	severity: z.enum(SEVERITIES as [string, ...string[]]).optional(),
+	category: z.string().optional().describe("One of security_report_finding's categories"),
+	cwe: z.string().nullable().optional().describe("null removes it"),
+	affected_component_ids: z.array(z.number().int().positive()).optional().describe("The whole new list"),
+	description: z.string().optional(),
+	impact: z.string().optional(),
+	evidence: z.string().optional(),
+	verification_summary: z.string().optional(),
+	remediation: z.string().optional(),
+};
+
+/** The human-readable fields of a change, for the language check. */
+function changeTexts(c: Record<string, unknown> | undefined, where: string): Array<[string, string | undefined]> {
+	if (!c) return [];
+	return (["title", "description", "impact", "evidence", "verification_summary", "remediation"] as const).map((k) => [`${where}.${k}`, typeof c[k] === "string" ? (c[k] as string) : undefined]);
+}
+
 /** Goal decisions of security_judge_record and security_set_finding_state, as internal ids. */
 function goalDecisions(ctx: ToolContext, a: { keep_goals?: unknown[]; reopen_goals?: unknown[] }) {
 	return { keep_goals: many(ctx, a.keep_goals, ["goal"], "keep_goals"), reopen_goals: many(ctx, a.reopen_goals, ["goal"], "reopen_goals") };
@@ -426,7 +446,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "judge_record",
 		description:
-			"Decide on a fact or finding ('finding #2') of the live run when later evidence bears on it. refuted: evidence disproves it (the facts naming it in contradicts, plus evidence_ids); it is dismissed, and the result lists the intents built on it. upheld: the contradiction does not hold; the record stands, and a refuted one is restored. amended (findings only): the weakness is real but severity or verification_status differs. When the record is evidence for a met goal that has other evidence, list the goal in keep_goals (still met) or reopen_goals; a goal with no other evidence is reopened.",
+			"Decide on a fact or finding ('finding #2') of the live run when later evidence bears on it. refuted: evidence disproves it (the facts naming it in contradicts, plus evidence_ids); it is dismissed, and the result lists the intents built on it. upheld: the contradiction or proposed change does not hold; the record stands, and a refuted one is restored. amended (findings only): the weakness is real but differs: severity, verification_status, changes (only the fields that change, in full), accept (facts whose proposed changes apply; changes overrides them; the others are rejected). When the record is evidence for a met goal that has other evidence, list the goal in keep_goals (still met) or reopen_goals; a goal with no other evidence is reopened.",
 		input: {
 			node_id: ref(),
 			decision: z.enum(["refuted", "upheld", "amended"]),
@@ -434,12 +454,20 @@ export const PLANNER_TOOLS: ToolDef[] = [
 			evidence_ids: z.array(ref()).optional(),
 			severity: z.enum(SEVERITIES as [string, ...string[]]).optional(),
 			verification_status: z.enum(["confirmed", "likely"]).optional(),
+			changes: z.object(findingChangeShape).optional(),
+			accept: z.array(ref()).optional(),
 			keep_goals: z.array(num()).optional(),
 			reopen_goals: z.array(num()).optional(),
 		},
 		handler: (ctx, a) => {
 			const nodeId = resolveRef(ctx.db, a.node_id, { runId: liveRunId(ctx), kinds: ["fact", "finding"], field: "node_id" });
-			const r = judgeRecord(ctx.db, liveRunId(ctx), nodeId, { ...a, evidence_ids: many(ctx, a.evidence_ids, ["fact", "finding"], "evidence_ids"), ...goalDecisions(ctx, a) });
+			checkLanguage(ctx, changeTexts(a.changes, "changes"));
+			const r = judgeRecord(ctx.db, liveRunId(ctx), nodeId, {
+				...a,
+				evidence_ids: many(ctx, a.evidence_ids, ["fact", "finding"], "evidence_ids"),
+				accept: many(ctx, a.accept, ["fact"], "accept"),
+				...goalDecisions(ctx, a),
+			});
 			const { id: _id, intents_built_on_it, records_from_those_intents, ...rest } = r;
 			return goalNumbers(ctx, {
 				record: labelOf(ctx.db, nodeId),
@@ -551,7 +579,7 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 	{
 		name: "record_facts",
 		description:
-			"Record conclusions of your work for your intent, including negative results. A security weakness also needs security_report_finding; a fact does not report it. Merge related observations into one fact with a one-line title and a detail section. evidence is one line: the command or file:line plus the decisive output or code. confidence is observed (seen directly) or inferred (deduced). Link component_ids and optional artifact_paths inside your artifact directory. contradicts: earlier facts or findings your evidence shows to be false, such as 'fact #3' or 'finding #1 (run #2)' (the planner decides; your own record is withdrawn at once). confirms: numbers of existing findings you observed to hold, instead of reporting them again (an observed fact makes a likely finding confirmed). When the scope's modes include behavioral_test, name a finding in confirms only after you ran a proof of concept for it as security_report_finding describes, and list the proof of concept in artifact_paths; record support that comes from reading code as a fact without confirms. Record only new conclusions, and write as you go.",
+			"Record conclusions of your work for your intent, including negative results. A security weakness also needs security_report_finding; a fact does not report it. Merge related observations into one fact with a one-line title and a detail section. evidence is one line: the command or file:line plus the decisive output or code. confidence is observed (seen directly) or inferred (deduced). Link component_ids and optional artifact_paths inside your artifact directory. contradicts: earlier facts or findings your evidence shows to be false, such as 'fact #3' or 'finding #1 (run #2)' (the planner decides; your own record is withdrawn at once). confirms: numbers of existing findings you observed to hold, instead of reporting them again (an observed fact makes a likely finding confirmed). revises: when a finding's weakness stands but the finding says something wrong or incomplete, the fields to correct (only those, in full); the planner decides, your own finding changes at once. When the scope's modes include behavioral_test, name a finding in confirms only after you ran a proof of concept for it as security_report_finding describes, and list the proof of concept in artifact_paths; record support that comes from reading code as a fact without confirms. Record only new conclusions, and write as you go.",
 		input: {
 			facts: z
 				.array(
@@ -564,6 +592,7 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 						artifact_paths: z.array(z.string()).optional(),
 						contradicts: z.array(ref()).optional(),
 						confirms: z.array(z.union([num(), z.string()])).optional(),
+						revises: z.array(z.object({ finding_id: z.union([num(), z.string()]), ...findingChangeShape })).optional(),
 					}),
 				)
 				.min(1),
@@ -571,16 +600,21 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 		handler: (ctx, a) => {
 			const issues = checkLanguage(
 				ctx,
-				(a.facts as Array<{ title: string; detail?: string; evidence: string }>).flatMap((f, i) => [
+				(a.facts as Array<{ title: string; detail?: string; evidence: string; revises?: Array<Record<string, unknown>> }>).flatMap((f, i) => [
 					[`facts[${i}].title`, f.title],
 					[`facts[${i}].detail`, f.detail],
 					[`facts[${i}].evidence`, f.evidence],
+					...(f.revises ?? []).flatMap((r, j) => changeTexts(r, `facts[${i}].revises[${j}]`)),
 				]) as Array<[string, string | undefined]>,
 			);
 			const facts = (a.facts as Array<Record<string, any>>).map((f, i) => ({
 				...f,
 				contradicts: many(ctx, f.contradicts, ["fact", "finding"], `facts[${i}].contradicts`),
 				confirms: many(ctx, f.confirms, ["finding"], `facts[${i}].confirms`),
+				revises: ((f.revises ?? []) as Array<Record<string, unknown>>).map(({ finding_id, ...changes }, j) => ({
+					...changes,
+					finding: many(ctx, [finding_id], ["finding"], `facts[${i}].revises[${j}].finding_id`)![0]!,
+				})),
 				...(issues.length ? { language_issues: issues } : {}),
 			}));
 			const recorded = recordFacts(ctx.db, workerIntent(ctx), facts as never);

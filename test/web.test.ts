@@ -149,7 +149,7 @@ test("the sandbox counts this machine's network addresses as the web UI's", () =
 });
 
 test("the message that starts a run shows the web UI's addresses", () => {
-	const text = kickoffMessage("Review the API", 3, "/work/app", "Web UI (read-only): http://127.0.0.1:47312/\nfrom another host: http://192.168.0.5:47312/");
-	assert.match(text, /\[opencode-security\] Security review run #3 started in \/work\/app\.\nWeb UI \(read-only\): http:\/\/127\.0\.0\.1:47312\/\nfrom another host: http:\/\/192\.168\.0\.5:47312\/\nBegin scoping/);
+	const text = kickoffMessage("Review the API", 3, "/work/app", "Web UI: http://127.0.0.1:47312/\nfrom another host: http://192.168.0.5:47312/");
+	assert.match(text, /\[opencode-security\] Security review run #3 started in \/work\/app\.\nWeb UI: http:\/\/127\.0\.0\.1:47312\/\nfrom another host: http:\/\/192\.168\.0\.5:47312\/\nBegin scoping/);
 	assert.doesNotMatch(kickoffMessage("Review the API", 3, "/work/app"), /Web UI/);
 });

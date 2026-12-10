@@ -32,6 +32,7 @@ import {
 	type UserRequest,
 } from "../core/ext.ts";
 import { detectLanguageName } from "../core/language.ts";
+import { setRequestAutoAt } from "../core/asks.ts";
 import { renderOverviewText, renderRunResult, renderWakeChanges, requestFile } from "../core/overview.ts";
 import { dbPathOf, runDirOf } from "../core/paths.ts";
 import { createHash } from "node:crypto";
@@ -1317,6 +1318,8 @@ First record anything you already learned with security_record_facts, then conti
 		const run = this.liveRun();
 		if (!run || !this.autoOn(run)) {
 			this.autoSince = undefined;
+			// The web UI's question window no longer announces an automatic answer.
+			db.prepare("UPDATE user_requests SET payload = json_remove(payload, '$.auto_at') WHERE state = 'pending' AND json_extract(payload, '$.auto_at') IS NOT NULL").run();
 			return;
 		}
 		this.autoSince ??= Date.now();
@@ -1324,12 +1327,19 @@ First record anything you already learned with security_record_facts, then conti
 		if (this.userAway && db.prepare("SELECT 1 FROM user_requests WHERE state = 'answered' AND via IS NOT NULL AND via <> 'auto' AND answered_at > ? LIMIT 1").get(this.userAway)) this.userBack();
 		const wait = this.autoWait();
 		for (const req of pendingRequests(db, run.id)) {
-			if (this.autoDeciding.has(req.id) || this.autoLeft.has(req.id)) continue;
+			if (this.autoDeciding.has(req.id)) continue;
+			if (this.autoLeft.has(req.id)) {
+				setRequestAutoAt(db, req, undefined);
+				continue;
+			}
 			const question = this.autoQuestion(run, req);
 			if (!question) continue;
 			const due = Math.max(Date.parse(req.created_at), this.autoSince, this.autoNotBefore.get(req.id) ?? 0) + (this.autoNotBefore.has(req.id) ? 0 : wait);
 			// A login while the user is away is not asked for at all.
-			if (!(question === "login" && this.userAway) && Date.now() < due) continue;
+			const now = question === "login" && this.userAway;
+			// The web UI's question window says when the request is answered without the user.
+			if (!now) setRequestAutoAt(db, req, new Date(due).toISOString());
+			if (!now && Date.now() < due) continue;
 			this.autoDeciding.add(req.id);
 			void this.autoDecide(run, req, question)
 				.catch((error) => this.log(`auto mode: request #${req.id}: ${(error as Error).message}`))

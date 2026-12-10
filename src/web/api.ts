@@ -2,6 +2,7 @@
 // functions the control panel uses, and holds only the fields the page shows: rows are never sent
 // as they are stored.
 import { USER_WAIT_TOOLS } from "../core/activity.ts";
+import { answerAsk, AskError, shownAsks } from "../core/asks.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
@@ -19,6 +20,32 @@ export class ApiError extends Error {
 		this.status = status;
 		this.code = code;
 	}
+}
+
+/** Requests waiting for the user, and those answered a moment ago, as the question window shows them (src/core/asks.ts). */
+export function asks(db: Db) {
+	let rows: ReturnType<typeof shownAsks>;
+	try {
+		rows = shownAsks(db);
+	} catch {
+		// records written before requests were kept in the database
+		rows = [];
+	}
+	return { asks: rows };
+}
+
+/** The page's answer to a question. db is a connection that can write. */
+export function answer(db: Db, id: number, body: unknown) {
+	const b = (body ?? {}) as { choice?: unknown; feedback?: unknown };
+	if (typeof b.choice !== "number") throw new ApiError(400, "bad_answer", "choice must be the number of one of the question's choices");
+	if (b.feedback !== undefined && typeof b.feedback !== "string") throw new ApiError(400, "bad_answer", "feedback must be text");
+	try {
+		if (!answerAsk(db, id, { choice: b.choice, ...(typeof b.feedback === "string" ? { feedback: b.feedback } : {}) })) throw new ApiError(409, "already_answered", "this question was already answered");
+	} catch (error) {
+		if (error instanceof AskError) throw new ApiError(error.code === "missing" ? 404 : 400, "bad_answer", error.message);
+		throw error;
+	}
+	return { ok: true };
 }
 
 const notFound = (what: string) => new ApiError(404, "not_found", `${what} does not exist in this directory's records`);

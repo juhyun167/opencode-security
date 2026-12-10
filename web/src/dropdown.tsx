@@ -142,7 +142,8 @@ export function Dropdown<T extends string>(props: {
 							data-index={i}
 							role="option"
 							aria-selected={i === found}
-							title={c.detail}
+							data-tip={c.detail}
+							data-tip-clip
 							class={`dropdown__option${i === active ? " dropdown__option--active" : ""}`}
 							onPointerMove={() => setActive(i)}
 							onClick={() => pick(i)}

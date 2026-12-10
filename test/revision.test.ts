@@ -21,10 +21,13 @@ import {
 	recordFacts,
 	reportFinding,
 	setFindingState,
+	setRunLanguage,
 	setRunStatus,
 	severityCounts,
+	upsertComponents,
 } from "../src/core/store.ts";
 import { seqOf } from "../src/core/refs.ts";
+import { invokeTool, PLANNER_TOOLS, type ToolContext, WORKER_TOOLS } from "../src/mcp/tools.ts";
 import { collectReport } from "../src/report/collect.ts";
 import { activeRun, tempDb, tempDir } from "./helpers.ts";
 
@@ -235,6 +238,7 @@ test("confirms: an observed fact makes a likely finding confirmed, with history;
 		assert.equal(row.verification_method, "behavioral_observation", "the method of the confirming intent");
 		const node = getNodeRow(t.db, f.id)!;
 		assert.equal(node.body.verification.status, "confirmed");
+		assert.equal(node.body.verification.summary, `not run Confirmed by fact #${seqOf(t.db, r.ids[0])}.`, "the summary written when it was likely says by what it is confirmed");
 		assert.deepEqual(
 			node.body.amendments.map((a: Record<string, unknown>) => [a.field, a.from, a.to, a.by, a.evidence_ids]),
 			[["verification", "likely", "confirmed", `worker:${later}`, r.ids]],
@@ -249,7 +253,7 @@ test("confirms: an observed fact makes a likely finding confirmed, with history;
 		assert.match(report, new RegExp(`\\*\\*Changes after the report\\*\\*\\n\\n- .* · verification likely → confirmed · Intent #${seqOf(t.db, later)} · Fact #${seqOf(t.db, r.ids[0])} \\(Another user's order is returned\\)`));
 
 		// The planner amends: severity down with a reason, and back to likely.
-		assert.throws(() => judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "r" }), /needs severity or verification_status/);
+		assert.throws(() => judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "r" }), /needs severity, verification_status, changes, or accept/);
 		assert.throws(() => judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "r", severity: "high" }), /already has these values/);
 		const amended = judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "Only order ids of the same organisation are returned.", severity: "medium", verification_status: "likely", evidence_ids: r.ids });
 		assert.deepEqual(amended.amended, ["severity high -> medium", "verification confirmed -> likely"]);
@@ -273,6 +277,130 @@ test("amended settles a contradiction that only narrows the finding", () => {
 		assert.equal(node.body.disputes[0].status, "amended");
 		assert.equal(node.body.amendments[0].evidence_ids.length, 1, "the contradicting fact is the evidence");
 		assert.doesNotMatch(renderOverviewText(t.db, run.id), /Disputed records/);
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("revises: other workers propose changes; the planner accepts some, overrides fields, and the report shows only the values now", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		const { ids: c } = upsertComponents(t.db, run.id, "w", t.dir, [
+			{ ref: "list", kind: "code.function", locator: "src/orders.js#listOrders" },
+			{ ref: "support", kind: "code.function", locator: "src/support.js#listAll" },
+		]);
+		const f = reportFinding(t.db, intentId, finding("Any user can read every order", { severity: "critical", cwe: "CWE-639", impact: "Every user reads every order.", affected_component_ids: [c.list!] }));
+		const later = worker(t.db, run.id, "Try as a plain user");
+		const other = worker(t.db, run.id, "Read the support routes", [], "source_review");
+
+		assert.throws(() => recordFacts(t.db, later, [{ title: "x", evidence: "e", confidence: "observed", contradicts: [f.id], revises: [{ finding: f.id, severity: "low" }] }]), /cannot both contradict and revise/);
+		assert.throws(() => recordFacts(t.db, later, [{ title: "x", evidence: "e", confidence: "observed", revises: [{ finding: f.id }] }]), /names no change/);
+		assert.throws(() => recordFacts(t.db, later, [{ title: "x", evidence: "e", confidence: "observed", revises: [{ finding: f.id, category: "nonsense" }] }]), /category must be one of/);
+		const r1 = recordFacts(t.db, later, [
+			{
+				title: "Only support staff can read other users' orders",
+				evidence: "curl as alice -> 403; as support -> 200",
+				confidence: "observed",
+				revises: [{ finding: f.id, severity: "medium", impact: "Support staff read every order.", affected_component_ids: [c.support!] }],
+			},
+		]);
+		assert.match(r1.notes![0]!, /A change of severity, affected_component_ids, impact of finding #\d+ is proposed; the planner decides/);
+		const r2 = recordFacts(t.db, other, [{ title: "The support route is named listAll", evidence: "support.js:3", confidence: "inferred", revises: [{ finding: f.id, title: "Support staff can read every order" }] }]);
+		assert.equal(listFindings(t.db, { runId: run.id })[0]!.severity, "critical", "nothing changes before the planner decides");
+		assert.deepEqual(getNodeRow(t.db, f.id)!.body.revisions.map((x: { status: string }) => x.status), ["open", "open"]);
+		const overview = renderOverviewText(t.db, run.id);
+		assert.match(overview, /Proposed changes of findings \(decide each\):/);
+		assert.match(overview, new RegExp(`fact #${seqOf(t.db, r1.ids[0])} \\(observed\\) "Only support staff.*" proposes severity medium; affected components #${c.support}; impact "Support staff read every order\\."`));
+
+		assert.throws(() => judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "r", accept: [r1.ids[0]!, f.id] }), /proposes no open change/);
+		const amended = judgeRecord(t.db, run.id, f.id, {
+			decision: "amended",
+			reason: "Only the support role reads other users' orders.",
+			accept: r1.ids,
+			changes: { impact: "Staff with the support role read every customer's orders." },
+		});
+		assert.deepEqual(amended.amended, ["severity critical -> medium", "affected_components", "impact"]);
+		assert.deepEqual(amended.proposals, { accepted: r1.ids, rejected: r2.ids });
+		const node = getNodeRow(t.db, f.id)!;
+		assert.equal(node.title, "Any user can read every order", "the rejected proposal changed nothing");
+		assert.equal(node.body.impact, "Staff with the support role read every customer's orders.", "changes overrides the accepted proposal");
+		assert.deepEqual(node.body.revisions.map((x: { status: string }) => x.status), ["accepted", "rejected"]);
+		const row = listFindings(t.db, { runId: run.id })[0]!;
+		assert.deepEqual([row.severity, row.affected_components.map((x: { id: number }) => x.id)], ["medium", [c.support]]);
+		assert.doesNotMatch(renderOverviewText(t.db, run.id), /Proposed changes of findings/);
+		const report = renderReport(t.db, run.id, { runDir: t.dir });
+		assert.match(report, /Staff with the support role read every customer's orders\./);
+		assert.doesNotMatch(report, /Every user reads every order\.|Support staff read every order\./, "values a change replaced are not shown");
+		assert.match(report, /severity critical → medium · planner/);
+
+		// The planner changes the category and removes the CWE.
+		judgeRecord(t.db, run.id, f.id, { decision: "amended", reason: "It is a missing role check.", changes: { category: "broken-access-control", cwe: null } });
+		const attrs = listFindings(t.db, { runId: run.id })[0]!;
+		assert.deepEqual([attrs.category, attrs.cwe], ["broken-access-control", null]);
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("revises: a worker's own finding changes at once; upheld rejects proposals; dismissing closes them", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		const f = reportFinding(t.db, intentId, finding("Order lookup has no ownership check"));
+		const own = recordFacts(t.db, intentId, [{ title: "The lookup is GET /orders/:id", evidence: "routes.js:9", confidence: "observed", revises: [{ finding: f.id, title: "GET /orders/:id has no ownership check" }] }]);
+		assert.match(own.notes![0]!, /is your own finding: title changed/);
+		assert.equal(getNodeRow(t.db, f.id)!.title, "GET /orders/:id has no ownership check");
+		assert.match(recordFacts(t.db, intentId, [{ title: "same", evidence: "e", confidence: "observed", revises: [{ finding: f.id, title: "GET /orders/:id has no ownership check" }] }]).notes![0]!, /already has these values/);
+
+		const later = worker(t.db, run.id, "Check the impact");
+		recordFacts(t.db, later, [{ title: "Only ids of the same organisation", evidence: "curl", confidence: "observed", revises: [{ finding: f.id, severity: "low" }] }]);
+		judgeRecord(t.db, run.id, f.id, { decision: "upheld", reason: "Organisations share no data; the impact stands." });
+		assert.equal(getNodeRow(t.db, f.id)!.body.revisions[0].status, "rejected");
+		assert.equal(listFindings(t.db, { runId: run.id })[0]!.severity, "high");
+		assert.throws(() => judgeRecord(t.db, run.id, f.id, { decision: "upheld", reason: "again" }), /nothing to uphold/);
+
+		recordFacts(t.db, later, [{ title: "Another proposal", evidence: "curl", confidence: "observed", revises: [{ finding: f.id, remediation: "Filter by owner." }] }]);
+		setFindingState(t.db, run.id, f.id, { state: "dismissed", reason: "Not a weakness." });
+		assert.equal(getNodeRow(t.db, f.id)!.body.revisions[1].status, "rejected");
+		assert.match(recordFacts(t.db, later, [{ title: "late", evidence: "e", confidence: "observed", revises: [{ finding: f.id, remediation: "x" }] }]).notes![0]!, /is dismissed; nothing is changed/);
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("the tools take revises and accept by the numbers shown", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		const f = reportFinding(t.db, intentId, finding("Order lookup has no ownership check"));
+		const later = worker(t.db, run.id, "Check the impact");
+		const call = (ctx: ToolContext, name: string, args: unknown) => {
+			const r = invokeTool((ctx.role === "planner" ? PLANNER_TOOLS : WORKER_TOOLS).find((d) => d.name === name)!, ctx, args);
+			return { ...r, value: r.isError ? undefined : JSON.parse(r.text) };
+		};
+		const recorded = call({ db: t.db, role: "worker", cwd: t.dir, intentId: later }, "record_facts", {
+			facts: [{ title: "Only ids of the same organisation", evidence: "curl", confidence: "observed", revises: [{ finding_id: seqOf(t.db, f.id), severity: "medium", cwe: null }] }],
+		});
+		assert.equal(recorded.isError, false, recorded.text);
+		const judged = call({ db: t.db, role: "planner", cwd: t.dir }, "judge_record", { node_id: `finding #${seqOf(t.db, f.id)}`, decision: "amended", reason: "Same organisation only.", accept: [`fact #${recorded.value.ids[0]}`] });
+		assert.equal(judged.isError, false, judged.text);
+		assert.deepEqual(judged.value.amended, ["severity high -> medium"], "the CWE was already none");
+		assert.match(JSON.stringify(call({ db: t.db, role: "planner", cwd: t.dir }, "get_node", { id: `finding #${seqOf(t.db, f.id)}` }).value.body.revisions), /"fact":"fact #\d+".*"status":"accepted"/);
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("a confirmation's sentence in the summary follows the run's language", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		setRunLanguage(t.db, run.id, { name: "Korean", fixed: true });
+		const f = reportFinding(t.db, intentId, finding("주문 조회에 소유자 확인이 없음", { verification: { status: "likely", method: "source_review", summary: "코드 경로만 확인함." } }));
+		const later = worker(t.db, run.id, "다른 사용자의 주문 요청");
+		const r = recordFacts(t.db, later, [{ title: "다른 사용자의 주문이 반환됨", evidence: "curl -> 200", confidence: "observed", confirms: [f.id] }]);
+		assert.equal(getNodeRow(t.db, f.id)!.body.verification.summary, `코드 경로만 확인함. 확인 근거: fact #${seqOf(t.db, r.ids[0])}.`);
 	} finally {
 		t.cleanup();
 	}

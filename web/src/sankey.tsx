@@ -199,8 +199,11 @@ export function Sankey({ scope, columns, paths, label }: { scope: unknown; colum
 						const on = lit(b);
 						const names = [b.a, b.b].map((k, i) => known.current.get(nodeId(b.s + i, k))?.name ?? k);
 						return (
-							<g key={b.id} onMouseEnter={() => setHot({ band: [b.s, b.k0, b.a, b.b] })}>
-								<title>{`${plural(counts[b.id] ?? 0, "finding")}: ${b.s ? `${known.current.get(nodeId(0, b.k0))?.name ?? b.k0}, ` : ""}${names.join(" to ")}`}</title>
+							<g
+								key={b.id}
+								onMouseEnter={() => setHot({ band: [b.s, b.k0, b.a, b.b] })}
+								data-tip={`${plural(counts[b.id] ?? 0, "finding")}: ${b.s ? `${known.current.get(nodeId(0, b.k0))?.name ?? b.k0}, ` : ""}${names.join(" to ")}`}
+							>
 								<path d={d} class={`sk__link ${b.s ? "sk__link--plain" : ink(b.k0)}${!on ? " sk__link--dim" : hot ? " sk__link--hot" : ""}`} />
 								{sweep !== undefined && risen.has(b.id) && <path d={d} class="sk__glint" fill="url(#sk-sweep)" />}
 							</g>
@@ -221,7 +224,7 @@ export function Sankey({ scope, columns, paths, label }: { scope: unknown; colum
 					if (n.h < 0.5 || n.c > last) return null;
 					const node = known.current.get(n.id);
 					const style = { ...place(n.y, n.h), left: `${f(colX[n.c]! + BAR + LABEL_GAP)}px`, maxWidth: `${f(Math.max(0, room(n.c)))}px` };
-					const props = { key: n.id, class: `sk__label${n.c === last ? " sk__label--end" : ""}`, style, title: node?.title, onMouseEnter: () => setHot({ c: n.c, key: n.key }) };
+					const props = { key: n.id, class: `sk__label${n.c === last ? " sk__label--end" : ""}`, style, "data-tip": node?.title || undefined, onMouseEnter: () => setHot({ c: n.c, key: n.key }) };
 					const body = [
 						<strong class={`num${risen.has(n.id) ? " count--up" : ""}`}>{counts[n.id] ?? 0}</strong>,
 						<span class="sk__name">{node?.name ?? n.key}</span>,

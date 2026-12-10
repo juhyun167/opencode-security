@@ -110,7 +110,7 @@ function Row({ f, selected, changed, isNew, arrived }: { f: FindingItem; selecte
 				<span class="frow__id num">#{f.id}</span>
 				<span class="frow__meta">
 					{where && (
-						<span class="frow__where" title={f.affected.map((c) => c.name).join("\n")}>
+						<span class="frow__where" data-tip={f.affected.map((c) => c.name).join("\n")} data-tip-clip>
 							{where.name}
 							{f.affected.length > 1 ? ` +${f.affected.length - 1}` : ""}
 						</span>
@@ -149,7 +149,7 @@ function Detail({ id, resource, inList, onClose, titleRef }: { id: number; resou
 					Findings
 				</button>
 				<span class="num">Finding #{id}</span>
-				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" data-tip="Close (Esc)" onClick={onClose}>
 					<Icon name="close" />
 				</button>
 			</div>
@@ -197,7 +197,7 @@ function Detail({ id, resource, inList, onClose, titleRef }: { id: number; resou
 								<dt>Affected</dt>
 								<dd>
 									{f.affected.map((c) => (
-										<span key={c.id} class="mono" title={c.kind}>
+										<span key={c.id} class="mono" data-tip={c.kind}>
 											{c.locator}
 										</span>
 									))}

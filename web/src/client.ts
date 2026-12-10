@@ -97,6 +97,21 @@ export async function getJson<T>(path: string, keep = true): Promise<T> {
 	return data;
 }
 
+/** Send JSON to the API (the answer to a question is the only thing the page writes). */
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
+	const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+	if (!res.ok) {
+		let message = `${res.status} ${res.statusText}`;
+		try {
+			message = ((await res.json()) as { error?: { message?: string } }).error?.message ?? message;
+		} catch {
+			// keep the status line
+		}
+		throw new HttpError(res.status, message);
+	}
+	return (await res.json()) as T;
+}
+
 export interface Resource<T> {
 	data: T | undefined;
 	error: HttpError | undefined;

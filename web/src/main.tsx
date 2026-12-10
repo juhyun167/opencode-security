@@ -37,6 +37,8 @@ function App() {
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			const t = e.target as HTMLElement | null;
 			if (t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))) return;
+			// A question window is open: keys belong to it.
+			if (document.querySelector(".ask-layer")) return;
 			const n = Number(e.key);
 			if (Number.isInteger(n) && n >= 1 && n <= NAV.length) {
 				e.preventDefault();

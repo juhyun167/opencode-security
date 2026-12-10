@@ -24,6 +24,7 @@ export function presentBody(db: Db, node: NodeRow): Row {
 	if (b.resolution) b.resolution = resolution(b.resolution);
 	if (Array.isArray(b.reopened)) b.reopened = (b.reopened as Row[]).map((r) => ({ ...r, because: labelOf(db, r.because, view), previous: resolution(r.previous) }));
 	if (Array.isArray(b.disputes)) b.disputes = (b.disputes as Row[]).map(({ fact_id, ...d }) => ({ fact: labelOf(db, fact_id, view), ...d }));
+	if (Array.isArray(b.revisions)) b.revisions = (b.revisions as Row[]).map(({ fact_id, ...r }) => ({ fact: labelOf(db, fact_id, view), ...r }));
 	if (b.triage)
 		b.triage = {
 			...b.triage,

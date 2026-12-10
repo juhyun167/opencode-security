@@ -106,6 +106,7 @@ export const REPORT_LABELS = {
 		facts: "Facts",
 		history: "Changes after the report",
 		confirmedBy: "Confirmed by",
+		proposedChanges: "Changes proposed and not decided when the run ended: proposed by",
 		disputed: "Disputed and not settled when the run ended: contradicted by",
 		disputedShort: "disputed",
 		refutedRecords: "Refuted and withdrawn records",
@@ -181,6 +182,7 @@ export const REPORT_LABELS = {
 		facts: "Fact",
 		history: "보고 이후의 변경",
 		confirmedBy: "확인 근거",
+		proposedChanges: "run이 끝날 때까지 결정되지 않은 변경 제안:",
 		disputed: "이의가 제기되었으나 run이 끝날 때까지 판정되지 않음. 반박한 기록:",
 		disputedShort: "이의 제기됨",
 		refutedRecords: "반증되거나 철회된 기록",
@@ -458,7 +460,8 @@ export function renderReport(db: Db, runId: number, opts: { runDir: string; lang
 			for (const c of confirming) out.push(`- ${own(c)} (${c.body.confidence}) ${cell(c.title)}: ${cell(truncate(String(c.body.evidence ?? ""), 400))}`);
 			out.push("");
 		}
-		const amendments = (b.amendments ?? []) as Amendment[];
+		// Changes of the finding's text, title, category, CWE, and components are shown as the values now, without what they replaced.
+		const amendments = ((b.amendments ?? []) as Amendment[]).filter((a) => a.field === "severity" || a.field === "verification");
 		if (amendments.length) {
 			out.push(`**${L.history}**`, "");
 			for (const a of amendments)
@@ -468,6 +471,8 @@ export function renderReport(db: Db, runId: number, opts: { runDir: string; lang
 			out.push("");
 		}
 		if (f.disputed_by) out.push(`> ${L.disputed} ${(f.disputed_by as number[]).map(ref).join(", ")}`, "");
+		const proposals = ((b.revisions ?? []) as Array<{ fact_id: number; status: string }>).filter((r) => r.status === "open");
+		if (proposals.length) out.push(`> ${L.proposedChanges ?? REPORT_LABELS.en.proposedChanges} ${proposals.map((r) => ref(r.fact_id)).join(", ")}`, "");
 		out.push(`**${L.remediation}**${block(b.remediation)}`, "");
 		if ((b.references as string[] | undefined)?.length) out.push(`**${L.references}** ${(b.references as string[]).map(cell).join(", ")}`, "");
 		out.push(`**${L.trace}** ${[goalsProved.join(", "), fromIntent, upstream.length ? `upstream ${upstream.join(", ")}` : ""].filter(Boolean).join(" ← ") || "-"}`, "");

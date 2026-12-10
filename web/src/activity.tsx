@@ -105,7 +105,7 @@ function useFeed(runId: number) {
 type Role = "item" | "status" | "record" | "run" | "hidden";
 
 const NOISE = new Set(["worker_sandbox_ready", "sandbox_enforced", "user_confirmation", "intent_outcome"]);
-const RECORD_EVENTS = new Set(["fact_recorded", "finding_reported", "finding_state", "record_disputed", "components_upserted", "intent_added"]);
+const RECORD_EVENTS = new Set(["fact_recorded", "finding_reported", "finding_state", "record_disputed", "revision_proposed", "components_upserted", "intent_added"]);
 const STATUS_EVENTS = new Set(["intent_state", "intent_attention", "intent_steer"]);
 
 function role(i: ActivityItem, recorded: boolean): Role {
@@ -298,7 +298,7 @@ const ToolLine = memo(function ToolLine({ i, who }: { i: ActivityItem; who?: num
 		<li class={`tool tool--${i.state ?? "ok"}${open ? " tool--open" : ""}${who !== undefined ? " tool--who" : ""}`}>
 			<button type="button" class="tool__line" aria-expanded={canOpen ? open : undefined} disabled={!canOpen} onClick={() => setOpen(!open)}>
 				{who !== undefined && <span class="tool__who num">#{who ?? "?"}</span>}
-				<span class="tool__name" title={i.tool ?? undefined}>
+				<span class="tool__name" data-tip={i.tool ?? undefined} data-tip-clip>
 					{TOOL_NAME[i.tool ?? ""] ?? i.tool}
 				</span>
 				<span class="tool__summary mono">{i.summary ? <Highlight text={i.summary} lang={i.tool === "bash" ? "shell" : null} /> : "\u00a0"}</span>
@@ -405,13 +405,13 @@ function Avatar({ kind, live = false }: { kind: "planner" | "worker"; live?: boo
 	);
 }
 
-/** A call that waits for the user (a question, rules, a login): shown as the kind of answer it waits for, until answered. What it asks is read in opencode. */
+/** A call that waits for the user (a question, rules, a login): shown as the kind of answer it waits for, until answered. What it asks is in the question window, and in opencode. */
 function WaitBox({ i }: { i: ActivityItem }) {
 	const what: Record<string, string> = { ask_user_question: "Waiting for your answer", request_policy_approval: "Waiting for your approval", request_user_login: "Waiting for your login" };
 	return (
 		<div class="waitbox">
 			<span class="waitbox__label">{what[i.tool ?? ""] ?? "Waiting for you"}</span>
-			<span class="waitbox__note">Answer in opencode to continue. Waiting for <Elapsed from={i.at} />.</span>
+			<span class="waitbox__note">Waiting for <Elapsed from={i.at} />.</span>
 		</div>
 	);
 }
@@ -454,7 +454,7 @@ const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn"
 			<div class="turn__body">
 				<div class="turn__head">
 					{t.actor === "worker" && channel === "all" && t.intent !== null && !t.mixed ? (
-						<button type="button" class="turn__name turn__name--link" onClick={() => onChannel(t.intent!)} title="Show only this worker">
+						<button type="button" class="turn__name turn__name--link" onClick={() => onChannel(t.intent!)} data-tip="Show only this worker">
 							{who.name}
 						</button>
 					) : (

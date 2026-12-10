@@ -15,7 +15,8 @@ const span = (a: string, b: string) => (time(a) === time(b) ? time(a) : `${time(
 const M = ({ children }: { children: ComponentChildren }) => <span class="mono">{children}</span>;
 
 /** A rule as a sentence; the values stay in the code face. */
-function RuleText({ r }: { r: ConstraintRule }) {
+/** A rule in words, with what it names in the code face. The question window draws drafted rules with it too. */
+export function RuleText({ r }: { r: Pick<ConstraintRule, "effect" | "action" | "host" | "cidr" | "ports" | "methods" | "paths"> }) {
 	if (r.action === "browser.use") return <>{r.effect === "allow" ? "Workers may use a headless browser" : "Workers may not use a headless browser"}</>;
 	if (r.action === "ghidra.use") return <>{r.effect === "allow" ? "Workers may analyze binaries with Ghidra (the server runs outside the sandbox)" : "Workers may not use Ghidra"}</>;
 	const where = r.host === "*" ? "any host" : (r.host ?? r.cidr ?? "");
@@ -221,7 +222,7 @@ function RefusedCard({
 									onMouseLeave={() => onHover(undefined)}
 								>
 									<span class="kref__n num">{b.count}×</span>
-									<span class="kref__what mono" title={b.target}>
+									<span class="kref__what mono" data-tip={b.target} data-tip-clip>
 										{b.action === "sandbox" ? "sandbox" : b.target}
 									</span>
 									<span class="kref__when num">{span(b.first_at, b.last_at)}</span>
@@ -344,7 +345,7 @@ function RefusalPane({ runId, id, onClose }: { runId: number; id: number; onClos
 					Constraints
 				</button>
 				<span class="num">Refused request</span>
-				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" data-tip="Close (Esc)" onClick={onClose}>
 					<Icon name="close" />
 				</button>
 			</div>

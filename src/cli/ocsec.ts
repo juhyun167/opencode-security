@@ -21,7 +21,7 @@ const USAGE = `Usage:
   ocsec auto on | off                                        switch auto mode for the live run
   ocsec delete <run>                                         delete an ended run, after a confirmation
   ocsec report                                               write ./security-review.md from all completed runs
-  ocsec web                                                  show the address of the read-only web UI (serving it if nothing does)
+  ocsec web                                                  show the address of the web UI (serving it if nothing does)
   ocsec status | runs                                        show the run's state, or the runs of this directory
 
 While a review runs, type a message for the review's agent, or /pause, /resume [message], /stop, /auto on|off, /status, /web.`;
@@ -208,7 +208,7 @@ async function attach(cwd: string, message: string, opts: Options, session?: str
 			return;
 		}
 		webShown = true;
-		say(`\n${bold("Web UI")} (read-only, while this run is open; type /web to see the address again)\n${linksText(got.links)}\n${dim(LINK_NOTE)}\n`);
+		say(`\n${bold("Web UI")} (while this run is open; type /web to see the address again)\n${linksText(got.links)}\n${dim(LINK_NOTE)}\n`);
 	};
 
 	let lastStatus = "";
@@ -295,7 +295,7 @@ async function main(): Promise<number> {
 			return attach(cwd, `/security-review delete ${id}`, opts, front());
 		}
 		case "web": {
-			// The read-only web UI of this directory's records, served by this process until it is stopped.
+			// The web UI of this directory's records, served by this process until it is stopped.
 			const { startWeb, stopWeb } = await import("../web/host.ts");
 			const result = await startWeb({ cwd, dbPath: dbPathOf(cwd) });
 			if (result.kind === "failed") return say(`The web UI could not start: ${result.reason}`), 1;

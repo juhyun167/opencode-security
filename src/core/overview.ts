@@ -17,6 +17,8 @@ import {
 	goalsProvedBy,
 	intentCounts,
 	listOpenDisputes,
+	listOpenRevisions,
+	type FindingChanges,
 	listFacts,
 	listGoals,
 	listIntents,
@@ -183,6 +185,40 @@ export function disputeLines(db: Db, runId: number): string[] {
 	return lines.length ? ["Disputed records (settle each):", ...lines] : [];
 }
 
+/** What a proposal changes, in one line. */
+function changeText(c: FindingChanges): string {
+	const parts: string[] = [];
+	if (c.severity) parts.push(`severity ${c.severity}`);
+	if (c.category) parts.push(`category ${c.category}`);
+	if (c.cwe !== undefined) parts.push(`cwe ${c.cwe ?? "none"}`);
+	if (c.affected_component_ids) parts.push(`affected components ${c.affected_component_ids.map((id) => `#${id}`).join(", ")}`);
+	for (const k of ["title", "description", "impact", "evidence", "verification_summary", "remediation"] as const) if (c[k]) parts.push(`${k} "${truncate(c[k]!, 80)}"`);
+	return parts.join("; ");
+}
+
+/**
+ * Findings with changes a later fact proposed and the planner has not decided on (docs/DESIGN.md §27).
+ * Shown in every planner round until each is decided.
+ */
+export function revisionLines(db: Db, runId: number): string[] {
+	const lines: string[] = [];
+	for (const { target, revisions } of listOpenRevisions(db, runId)) {
+		const attrs = db.prepare("SELECT severity, verification_status FROM finding_attrs WHERE node_id = ?").get(target.id) as Row;
+		lines.push(`  ${nodeLabel(target)} [${attrs.severity}, ${attrs.verification_status}] "${truncate(target.title, 100)}":`);
+		for (const r of revisions) {
+			const fact = getNodeRow(db, r.fact_id);
+			lines.push(`    ${labelOf(db, r.fact_id, runId)}${fact ? ` (${fact.body.confidence}) "${truncate(fact.title, 100)}"` : ""} proposes ${changeText(r.changes)}.`);
+		}
+	}
+	return lines.length
+		? [
+				"Proposed changes of findings (decide each):",
+				...lines,
+				"  Read the finding and the fact with security_get_node, then security_judge_record: amended with accept naming the facts whose changes apply (changes overrides single fields; proposals not accepted are rejected), or upheld to keep the finding as it is.",
+			]
+		: [];
+}
+
 /** What the facts an intent recorded did to other records: confirmations, withdrawals, links to prior runs. */
 function linkLines(db: Db, intentId: number): string[] {
 	const rows = db
@@ -346,6 +382,7 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 		{ key: FACTS_KEY, title: "Recent facts", lines: o.recent_facts.length ? ["Recent facts:", ...o.recent_facts.slice(0, MAX_WAKE_FACTS).map(factLine)] : [] },
 		{ key: "findings", title: "Findings", lines: [`Findings: critical ${s.critical} · high ${s.high} · medium ${s.medium} · low ${s.low} · info ${s.info}`] },
 		{ key: "disputes", title: "Disputed records", lines: disputeLines(db, runId) },
+		{ key: "revisions", title: "Proposed changes of findings", lines: revisionLines(db, runId) },
 	];
 }
 
@@ -688,6 +725,7 @@ export function renderRunResult(db: Db, runId: number): string {
 	const ended = ["done", "blocked", "exhausted", "failed", "cancelled"].filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`);
 	lines.push(`Intents: ${ended.join(", ") || "none"}`);
 	lines.push(...disputeLines(db, runId));
+	lines.push(...revisionLines(db, runId));
 	return lines.join("\n");
 }
 
@@ -730,6 +768,7 @@ export function renderCheckpoint(db: Db, runId: number): string {
 	if (facts.length) lines.push(`Key facts: ${facts.map((f) => `${labelOf(db, f.id)} ${truncate(f.title, 80)}`).join("; ")}`);
 	if (findings.length) lines.push(`Findings: ${findings.map((f) => `finding #${f.seq} ${f.severity} ${truncate(f.title, 80)}`).join("; ")}`);
 	lines.push(...disputeLines(db, runId));
+	lines.push(...revisionLines(db, runId));
 	lines.push("The opencode-security DB is the source of truth. Call security_run_overview for current detail.");
 	return lines.join("\n");
 }

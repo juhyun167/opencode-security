@@ -1,7 +1,8 @@
 // The web UI server of one working directory (docs/web-ui/ARCHITECTURE.md). It runs inside the opencode
 // process (or ocsec's, for "ocsec web"), listens on 0.0.0.0, reads the review database through its own read-only
 // connection, and serves the page from files built into dist/web. There is no access key: whoever
-// reaches the port can read the records. Only an IP address of this machine is served as the host
+// reaches the port can read the records and answer the questions that wait for the user (the one
+// thing the page writes, through a connection of its own). Only an IP address of this machine is served as the host
 // (DNS rebinding), and API calls from other pages are refused.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
@@ -14,6 +15,7 @@ import { ApiError } from "./api.ts";
 import { type AccessLinks, accessLinks, candidatePorts, machineAddresses, readWebRecord, removeWebRecord, type WebRecord, writeWebRecord } from "./instance.ts";
 
 export const MAX_STREAMS = 8;
+const MAX_ANSWER_BYTES = 16_384;
 const HEARTBEAT_MS = 15_000;
 
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -74,6 +76,8 @@ export class WebServer {
 	private streams = new Set<ServerResponse>();
 	/** The read-only connection; it follows the file, so removed records are not read on (ARCHITECTURE.md §3.3). */
 	private readonly records: DbHandle;
+	/** Opened with the first answer the page sends; everything else reads through records. */
+	private readonly writer: DbHandle;
 	private version = 0;
 	/** What the last poll saw: no database, or a connection and its change counter. */
 	private seen: string | undefined;
@@ -94,6 +98,7 @@ export class WebServer {
 		this.cwd = opts.cwd;
 		this.assets = loadAssets(opts.assetsDir);
 		this.records = new DbHandle(opts.dbPath, { readOnly: true });
+		this.writer = new DbHandle(opts.dbPath);
 	}
 
 	get running(): boolean {
@@ -178,6 +183,7 @@ export class WebServer {
 			for (const s of this.sockets) s.destroy();
 		});
 		this.records.close();
+		this.writer.close();
 		this.seen = undefined;
 	}
 
@@ -271,12 +277,15 @@ export class WebServer {
 		if (origin !== undefined && origin !== url.origin) return this.fail(res, 403, "wrong_origin", "requests from other pages are refused");
 		const path = url.pathname;
 		if (path === "/api/ping" && req.method === "GET") return this.send(res, 200, { instance: this.instance });
-		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI is read-only");
+		let m: RegExpExecArray | null;
+		// The one thing the page writes: its answer to a question that waits for the user.
+		if (req.method === "POST" && (m = /^\/api\/asks\/(\d+)\/answer$/.exec(path))) return await this.answer(req, res, Number(m[1]), origin);
+		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI only reads, except for answers to questions");
 		if (path === "/api/events") return this.openStream(req, res);
 		const db = this.database();
 		if (path === "/api/meta") return this.reply(req, res, () => api.meta(db, this.cwd, this.opts.version));
 		if (!db) return this.fail(res, 404, "no_records", "there are no review records in this directory yet");
-		let m: RegExpExecArray | null;
+		if (path === "/api/asks") return this.reply(req, res, () => api.asks(db));
 		if (path === "/api/runs") return this.reply(req, res, () => api.runs(db));
 		if ((m = /^\/api\/runs\/(\d+)\/status$/.exec(path))) return this.reply(req, res, () => api.runStatus(db, Number(m![1])));
 		if ((m = /^\/api\/runs\/(\d+)\/findings$/.exec(path))) return this.reply(req, res, () => api.findings(db, Number(m![1])), db, path);
@@ -287,6 +296,31 @@ export class WebServer {
 		if ((m = /^\/api\/runs\/(\d+)\/refusals\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.refusal(db, Number(m![1]), Number(m![2])));
 		if ((m = /^\/api\/runs\/(\d+)\/findings\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.finding(db, Number(m![1]), Number(m![2])));
 		return this.fail(res, 404, "not_found", "no such API");
+	}
+
+	/**
+	 * POST /api/asks/<id>/answer: only from this page (the Origin must be the server's own, which other
+	 * sites cannot forge), as JSON, and small. Whoever can open the page can answer; see LINK_NOTE.
+	 */
+	private async answer(req: IncomingMessage, res: ServerResponse, id: number, origin: string | undefined): Promise<void> {
+		if (origin === undefined) return this.fail(res, 403, "wrong_origin", "answers are taken from the web UI's own page only");
+		if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return this.fail(res, 415, "not_json", "the answer must be JSON");
+		let body: unknown;
+		try {
+			body = JSON.parse(await readBody(req, MAX_ANSWER_BYTES));
+		} catch (error) {
+			if (/too large/.test((error as Error).message)) return this.fail(res, 413, "too_large", "the answer is too large");
+			return this.fail(res, 400, "bad_answer", "the answer is not valid JSON");
+		}
+		try {
+			// Never creates the database: there is nothing to answer without one.
+			const db = this.writer.peek();
+			if (!db) throw new ApiError(404, "not_found", "there are no review records in this directory yet");
+			this.send(res, 200, api.answer(db, id, body));
+		} catch (error) {
+			if (error instanceof ApiError) return this.fail(res, error.status, error.code, error.message);
+			this.fail(res, 503, "database", `the answer could not be written: ${(error as Error).message}`);
+		}
 	}
 
 	/**

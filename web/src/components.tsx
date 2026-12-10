@@ -280,7 +280,7 @@ const SPIN_PATH = "M0.95 2.5a1.55 1.55 0 1 0 3.1 0a1.55 1.55 0 1 0 -3.1 0M0.95 7
  */
 export function Spinner({ title, class: cls }: { title?: string; class?: string }) {
 	return (
-		<span class={`spin${cls ? ` ${cls}` : ""}`} title={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : "true"}>
+		<span class={`spin${cls ? ` ${cls}` : ""}`} data-tip={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : "true"}>
 			<svg class="spin__strip" viewBox="0 0 100 14" aria-hidden="true">
 				<path d={SPIN_PATH} />
 			</svg>
